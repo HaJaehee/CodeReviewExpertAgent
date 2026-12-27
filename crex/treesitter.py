@@ -88,6 +88,7 @@ class SymbolContract:
     calls: list[str] = field(default_factory=list)
     member_fields: list[str] = field(default_factory=list)
     definition_snippet: str = ""
+    body_lines: list[str] = field(default_factory=list)
     path: str = ""
 
     def render_contract(self) -> str:
@@ -447,14 +448,9 @@ class TreeSitterAnalyzer:
                     sig = _extract_signature_line(source_lines, s_line, e_line)
                     bare = _bare_symbol_name(name)
                     kind = _human_kind(node.type)
-                    snippet_end = min(e_line, s_line + 17)
-                    snippet = "\n".join(
-                        f"L{ln}: {source_lines[ln - 1]}"
-                        for ln in range(s_line, snippet_end + 1)
-                        if 1 <= ln <= len(source_lines)
+                    body_lines, snippet = _build_symbol_body_and_snippet(
+                        source_lines, s_line, e_line, language
                     )
-                    if e_line > snippet_end:
-                        snippet += f"\n... (L{e_line}까지)"
 
                     contract = SymbolContract(
                         name=name,
@@ -464,6 +460,7 @@ class TreeSitterAnalyzer:
                         end_line=e_line,
                         signature=sig,
                         definition_snippet=snippet,
+                        body_lines=body_lines,
                         path=path,
                     )
                     if node.type in fn_types:
@@ -735,9 +732,8 @@ def _extract_symbols_heuristic(
                 e_line = j + 1
             kind = "클래스" if line.lstrip().startswith("class ") else "함수/메서드"
             sig = line.strip().rstrip(":")
-            snippet_end = min(e_line, s_line + 17)
-            snippet = "\n".join(
-                f"L{ln}: {source_lines[ln - 1]}" for ln in range(s_line, snippet_end + 1)
+            body_lines, snippet = _build_symbol_body_and_snippet(
+                source_lines, s_line, e_line, language
             )
             contract = SymbolContract(
                 name=name,
@@ -747,6 +743,7 @@ def _extract_symbols_heuristic(
                 end_line=e_line,
                 signature=sig,
                 definition_snippet=snippet,
+                body_lines=body_lines,
                 path=path,
             )
             if kind == "함수/메서드":
@@ -797,9 +794,8 @@ def _extract_symbols_heuristic(
             s_line = idx + 1
             e_line = _find_brace_end(source_lines, idx)
             sig = stripped.rstrip("{").strip()
-            snippet_end = min(e_line, s_line + 17)
-            snippet = "\n".join(
-                f"L{ln}: {source_lines[ln - 1]}" for ln in range(s_line, snippet_end + 1)
+            body_lines, snippet = _build_symbol_body_and_snippet(
+                source_lines, s_line, e_line, language
             )
             contract = SymbolContract(
                 name=name,
@@ -809,6 +805,7 @@ def _extract_symbols_heuristic(
                 end_line=e_line,
                 signature=sig,
                 definition_snippet=snippet,
+                body_lines=body_lines,
                 path=path,
             )
             _populate_function_contract_lines(source_lines[s_line - 1 : e_line], contract)
@@ -898,14 +895,94 @@ def _extract_signature_line(source_lines: list[str], start_line: int, end_line: 
     return joined[:120]
 
 
+#: 심볼 본문 최대 보관 줄 수 (거대 함수에 대한 메모리/슬라이싱 상한)
+MAX_SYMBOL_BODY_LINES = 200
+#: 원문 그대로 definition_snippet 에 담을 최대 줄 수
+VERBATIM_SNIPPET_MAX_LINES = 18
+#: 18줄 초과 함수의 접힌 definition_snippet 최대 줄 수
+FOLDED_SNIPPET_MAX_LINES = 22
+
+
+def _build_symbol_body_and_snippet(
+    source_lines: list[str],
+    start_line: int,
+    end_line: int,
+    language: Language,
+) -> tuple[list[str], str]:
+    """심볼 전체 본문(상한 200줄)과 검증기/컨텍스트용 컴팩트 정의 스니펫을 함께 만든다.
+
+    18줄 이하 함수는 원문 그대로 유지하고, 18줄을 넘는 함수는 앞부분만 자르지 않고
+    본문 전체에서 분기·반환·예외·자원/락·정적 저장기간 선언을 보존한 접힌 스니펫을
+    만들어 후반부 계약(예: L25 return nullptr, static 선언)이 소실되지 않게 한다.
+    """
+    import re
+
+    capped_end = min(end_line, start_line + MAX_SYMBOL_BODY_LINES - 1, len(source_lines))
+    body_lines = [
+        f"L{ln}: {source_lines[ln - 1]}"
+        for ln in range(max(1, start_line), capped_end + 1)
+    ]
+    if not body_lines:
+        return [], ""
+
+    if len(body_lines) <= VERBATIM_SNIPPET_MAX_LINES and end_line <= capped_end:
+        return body_lines, "\n".join(body_lines)
+
+    comment_prefix = "#" if language is Language.PYTHON else "//"
+    ellipsis = f"    {comment_prefix} ... (중간 생략)"
+    important_re = re.compile(
+        r"\b(?:return|throw|raise|co_return|if|else\s+if|switch|case|match|"
+        r"try|catch|except|finally|with|using|lock|assert|ensure|guard|"
+        r"new|delete|malloc|calloc|realloc|free|fopen|fclose|open|close|"
+        r"unlock|try_lock|lock_guard|unique_lock|scoped_lock|shared_lock|"
+        r"Monitor\.Enter|Monitor\.Exit|Dispose|Release|static|thread_local|constexpr)\b"
+    )
+    prefix_re = re.compile(r"^L\d+:\s*")
+
+    kept: set[int] = {0}
+    if len(body_lines) > 1:
+        kept.add(len(body_lines) - 1)
+    for idx, raw in enumerate(body_lines[1:], start=1):
+        code = prefix_re.sub("", raw).strip()
+        if not code or code.startswith(("//", "#", "/*", "*")):
+            continue
+        if important_re.search(code):
+            kept.add(idx)
+
+    # 중요 라인이 너무 적으면 시그니처 직후 몇 줄을 보태 맥락을 유지한다.
+    if len(kept) < 6:
+        for idx in range(1, min(6, len(body_lines))):
+            kept.add(idx)
+
+    ordered = sorted(kept)
+    if len(ordered) > FOLDED_SNIPPET_MAX_LINES:
+        head_n = FOLDED_SNIPPET_MAX_LINES // 2
+        tail_n = FOLDED_SNIPPET_MAX_LINES - head_n
+        ordered = ordered[:head_n] + ordered[-tail_n:]
+
+    out: list[str] = []
+    prev = -1
+    for idx in ordered:
+        if prev != -1 and idx > prev + 1:
+            if not out or out[-1] != ellipsis:
+                out.append(ellipsis)
+        out.append(body_lines[idx])
+        prev = idx
+
+    if end_line > capped_end:
+        out.append(f"... (L{end_line}까지)")
+
+    return body_lines, "\n".join(out)
+
+
 def _bare_symbol_name(name: str) -> str:
     if not name:
         return ""
-    cleaned = name.split("(")[0].strip()
+    cleaned = name.split("(")[0].strip().lstrip("*&").strip()
     for sep in ("::", "->", "."):
         if sep in cleaned:
             cleaned = cleaned.rsplit(sep, 1)[-1].strip()
-    return cleaned
+    return cleaned.lstrip("*&").strip()
 
 
 def _describe_node(node: Any, source_bytes: bytes) -> str:

@@ -75,9 +75,19 @@ _RESOURCE_OR_LOCK_RE = re.compile(
     r"Monitor\.Enter|Monitor\.Exit|Dispose|Release| resize|reserve|clear)\b"
 )
 _RETURN_OR_THROW_RE = re.compile(r"\b(?:return|throw|raise|co_return)\b")
+_STORAGE_QUALIFIER_RE = re.compile(r"\b(?:static|thread_local|constexpr)\b")
 _LOCK_TOKEN_RE = re.compile(
     r"\b(?:lock|mutex|lock_guard|unique_lock|scoped_lock|shared_lock|Monitor\.Enter| Acquire)\b"
 )
+_NON_CALLABLE_KINDS = {
+    "class",
+    "struct",
+    "record",
+    "namespace",
+    "클래스",
+    "구조체",
+    "네임스페이스",
+}
 
 FLOW_SECTION_HEADER_PROMPT = "- 호출 그래프 실행 경로 슬라이스(Call-Graph Flow):"
 FLOW_HAZARD_HEADER_PROMPT = "- 교차 함수 흐름 위험 신호(Flow Hazards):"
@@ -131,7 +141,7 @@ class FlowAnalyzer:
 
         for path, sym_map in symbols_by_path.items():
             for sym in sym_map.values():
-                if sym.kind in ("class", "struct", "record", "namespace"):
+                if sym.kind in _NON_CALLABLE_KINDS:
                     continue
                 key = (sym.path or path, sym.name, sym.start_line)
                 if key in seen_sym_keys:
@@ -610,14 +620,16 @@ def _build_folded_slice(
     *,
     focus_token: str | None = None,
     language: Language = Language.CPP,
-    max_lines: int = 9,
+    max_lines: int = 12,
 ) -> list[str]:
-    """함수 정의 스니펫에서 시그니처·분기·자원/락·호출·반환 라인만 남기고 중간을 접는다."""
-    if not sym.definition_snippet:
+    """함수 전체 본문(body_lines 우선)에서 시그니처·분기·자원/락·정적 선언·호출·반환만 남기고 접는다."""
+    raw_lines = sym.body_lines if sym.body_lines else (
+        sym.definition_snippet.splitlines() if sym.definition_snippet else []
+    )
+    if not raw_lines:
         return []
-    raw_lines = sym.definition_snippet.splitlines()
     if len(raw_lines) <= 4:
-        return raw_lines
+        return list(raw_lines)
 
     comment_prefix = "#" if language is Language.PYTHON else "//"
     ellipsis_line = f"    {comment_prefix} ... (중간 생략)"
@@ -646,11 +658,19 @@ def _build_folded_slice(
             is_important = True
         elif _RESOURCE_OR_LOCK_RE.search(stripped):
             is_important = True
+        elif _STORAGE_QUALIFIER_RE.search(stripped):
+            is_important = True
 
         if is_important:
             kept_indices.add(idx)
 
     ordered = sorted(kept_indices)
+    if len(ordered) > max_lines:
+        # 앞부분(시그니처/초기 가드)과 뒷부분(최종 반환/해제)이 모두 남도록 균형 절단
+        head_n = max_lines // 2
+        tail_n = max_lines - head_n
+        ordered = ordered[:head_n] + ordered[-tail_n:]
+
     result: list[str] = []
     prev_idx = -1
     for idx in ordered:
@@ -659,10 +679,6 @@ def _build_folded_slice(
                 result.append(ellipsis_line)
         result.append(raw_lines[idx])
         prev_idx = idx
-        if len(result) >= max_lines:
-            if idx < len(raw_lines) - 1 and result[-1] != ellipsis_line:
-                result.append(ellipsis_line)
-            break
 
     return result
 
@@ -774,11 +790,13 @@ def _caller_ignores_return_or_exception(
     has_null_err: bool,
     has_throws: bool,
 ) -> str:
-    """상위 호출부 스니펫에서 피호출 함수의 반환값/예외 미처리 정황을 점검한다."""
-    snippet = caller.definition_snippet
-    if not snippet or not callee_bare:
+    """상위 호출부 본문에서 피호출 함수의 반환값/예외 미처리 정황을 점검한다."""
+    lines = caller.body_lines if caller.body_lines else (
+        caller.definition_snippet.splitlines() if caller.definition_snippet else []
+    )
+    if not lines or not callee_bare:
         return ""
-    lines = snippet.splitlines()
+    full_text = "\n".join(lines)
     call_pat = re.compile(rf"\b{re.escape(callee_bare)}\s*\(")
     assign_pat = re.compile(
         rf"(?:(?:const|auto|var|let|[\w:<>*&]+)\s+)?([A-Za-z_]\w*)\s*=\s*[^;]*\b{re.escape(callee_bare)}\s*\("
@@ -804,7 +822,7 @@ def _caller_ignores_return_or_exception(
             elif not re.search(r"\b(?:if|while|return|assert)\b", line):
                 return "반환값 미확인 호출 감지됨"
 
-        if has_throws and not re.search(r"\b(?:try|catch|except)\b", snippet):
+        if has_throws and not re.search(r"\b(?:try|catch|except)\b", full_text):
             return "예외 미포착 호출 감지됨"
 
     return ""

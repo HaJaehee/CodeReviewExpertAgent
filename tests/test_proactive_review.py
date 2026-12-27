@@ -479,6 +479,176 @@ index 1111111..2222222 100644
         )
 
 
+def test_cpp_pointer_return_unwraps_symbol_and_finds_callers() -> None:
+    """C++ 포인터 반환 함수(Record* fn)의 enclosing_symbol 에서 pointer_declarator 를 벗기고 상위 호출부를 찾는지 검증."""
+    import tempfile
+    from pathlib import Path
+    from crex.chunk import Chunker, parse_unified_diff
+    from crex.flow import FlowAnalyzer
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        src_dir = root / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+
+        (src_dir / "api.cpp").write_text(
+            "struct Record { int id; };\n"
+            "Record* process_user(int uid);\n"
+            "int handle_api_request(int uid) {\n"
+            "    Record* r = process_user(uid);\n"
+            "    return r->id;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        service_src = (
+            "struct Record { int id; };\n"
+            "Record* process_user(int uid) {\n"
+            "    if (uid <= 0) {\n"
+            "        return nullptr;\n"
+            "    }\n"
+            "    static Record ok{1};\n"
+            "    return &ok;\n"
+            "}\n"
+        )
+        (src_dir / "service.cpp").write_text(service_src, encoding="utf-8")
+
+        diff_text = """\
+diff --git a/src/service.cpp b/src/service.cpp
+index 1111111..2222222 100644
+--- a/src/service.cpp
++++ b/src/service.cpp
+@@ -1,6 +1,8 @@
+ struct Record { int id; };
+ Record* process_user(int uid) {
++    if (uid <= 0) {
++        return nullptr;
++    }
+     static Record ok{1};
+     return &ok;
+ }
+"""
+        chunker = Chunker()
+        ts = chunker.treesitter_analyzer
+        file_symbols = {
+            "src/service.cpp": ts.extract_file_symbols(
+                service_src.splitlines(), Language.CPP, path="src/service.cpp"
+            )
+        }
+        fdiffs = parse_unified_diff(diff_text)
+        chunks = chunker.chunk_file(fdiffs[0], service_src)
+        FlowAnalyzer(ts).enrich(chunks, file_symbols_by_path=file_symbols, repo_root=root)
+
+        chunk = chunks[0]
+        _check(
+            chunk.enclosing_symbol == "process_user",
+            f"포인터 반환 함수명이 오염됨: {chunk.enclosing_symbol!r}",
+        )
+        _check(
+            chunk.flow_context is not None and "[상위 호출부 슬라이스]" in chunk.flow_context,
+            f"상위 호출부 슬라이스 누락:\n{chunk.flow_context}",
+        )
+        _check(
+            "handle_api_request" in chunk.flow_context,
+            f"미수정 호출부 handle_api_request 누락:\n{chunk.flow_context}",
+        )
+        _check(
+            "[상위 호출부 계약 불일치 위험]" in chunk.flow_context,
+            f"상위 호출부 계약 불일치 위험 신호 누락:\n{chunk.flow_context}",
+        )
+
+
+def test_long_callee_over_18_lines_preserves_tail_returns_and_static() -> None:
+    """18줄을 넘는 피호출 함수의 후반부 return nullptr 및 static 선언이 스니펫과 접힌 슬라이스에 보존되는지 검증."""
+    from crex.chunk import Chunker, parse_unified_diff
+    from crex.flow import FlowAnalyzer
+
+    long_callee = (
+        "struct Session { int token; void refresh(); };\n"
+        "Session* allocate_session(int user_id) {\n"
+        + "".join(f"    int v{i} = user_id + {i};\n" for i in range(1, 21))
+        + "    if (v20 > 1000) {\n"
+        "        return nullptr;\n"
+        "    }\n"
+        "    static Session s{1};\n"
+        "    return &s;\n"
+        "}\n"
+    )
+    caller_src = (
+        "struct Session { int token; void refresh(); };\n"
+        "Session* allocate_session(int user_id);\n"
+        "void start_worker(int user_id) {\n"
+        "    Session* s = allocate_session(user_id);\n"
+        "    s->refresh();\n"
+        "}\n"
+    )
+    diff_text = """\
+diff --git a/src/worker.cpp b/src/worker.cpp
+index 1111111..2222222 100644
+--- a/src/worker.cpp
++++ b/src/worker.cpp
+@@ -2,3 +2,5 @@
+ Session* allocate_session(int user_id);
+ void start_worker(int user_id) {
++    Session* s = allocate_session(user_id);
++    s->refresh();
+ }
+"""
+    chunker = Chunker()
+    ts = chunker.treesitter_analyzer
+    file_symbols = {
+        "src/alloc.cpp": ts.extract_file_symbols(long_callee.splitlines(), Language.CPP, path="src/alloc.cpp"),
+        "src/worker.cpp": ts.extract_file_symbols(caller_src.splitlines(), Language.CPP, path="src/worker.cpp"),
+    }
+    fdiffs = parse_unified_diff(diff_text)
+    chunks = chunker.chunk_file(fdiffs[0], caller_src)
+    FlowAnalyzer(ts).enrich(chunks, file_symbols_by_path=file_symbols)
+
+    chunk = chunks[0]
+    sym_def = chunk.symbol_definitions.get("allocate_session", "")
+    _check("return nullptr" in sym_def, f"검증기용 definition_snippet 에서 후반부 return nullptr 소실:\n{sym_def}")
+    _check("static Session s{1}" in sym_def, f"검증기용 definition_snippet 에서 static 선언 소실:\n{sym_def}")
+    _check(
+        chunk.flow_context is not None and "return nullptr" in chunk.flow_context and "static Session s{1}" in chunk.flow_context,
+        f"접힌 슬라이스에서 후반부 return nullptr 또는 static 선언 소실:\n{chunk.flow_context}",
+    )
+
+
+def test_flow_excludes_class_and_struct_symbols() -> None:
+    """한글 kind('클래스'/'구조체') 심볼이 호출 그래프 피호출 함수로 오인되지 않는지 검증."""
+    from crex.chunk import Chunker, parse_unified_diff
+    from crex.flow import FlowAnalyzer
+
+    src = (
+        "struct Widget {\n"
+        "    int x;\n"
+        "};\n"
+        "void make_one() {\n"
+        "    Widget w = Widget();\n"
+        "}\n"
+    )
+    diff_text = """\
+diff --git a/src/w.cpp b/src/w.cpp
+index 1111111..2222222 100644
+--- a/src/w.cpp
++++ b/src/w.cpp
+@@ -3,2 +3,3 @@
+ };
+ void make_one() {
++    Widget w = Widget();
+ }
+"""
+    chunker = Chunker()
+    ts = chunker.treesitter_analyzer
+    file_symbols = {
+        "src/w.cpp": ts.extract_file_symbols(src.splitlines(), Language.CPP, path="src/w.cpp"),
+    }
+    chunks = chunker.chunk_file(parse_unified_diff(diff_text)[0], src)
+    FlowAnalyzer(ts).enrich(chunks, file_symbols_by_path=file_symbols)
+
+    flow_text = chunks[0].flow_context or ""
+    _check("[하위 피호출 슬라이스] `struct Widget`" not in flow_text, f"구조체가 피호출 함수로 포함됨:\n{flow_text}")
+
+
 TESTS = [
     test_treesitter_ast_analyzer_cpp,
     test_treesitter_ast_analyzer_python,
@@ -491,6 +661,9 @@ TESTS = [
     test_stage2_verifier_context_expansion,
     test_stage3_call_graph_slice_and_flow_hazards,
     test_stage3_workspace_neighbor_discovery,
+    test_cpp_pointer_return_unwraps_symbol_and_finds_callers,
+    test_long_callee_over_18_lines_preserves_tail_returns_and_static,
+    test_flow_excludes_class_and_struct_symbols,
 ]
 
 

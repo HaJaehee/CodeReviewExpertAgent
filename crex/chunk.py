@@ -280,6 +280,17 @@ def _node_name(node: object) -> str | None:
     try:
         named = node.child_by_field_name("name") or node.child_by_field_name("declarator")  # type: ignore[attr-defined]
         if named is not None:
+            # C++ pointer_declarator / reference_declarator / function_declarator 중첩을 벗겨
+            # `* process_user(int uid)` 대신 순수 식별자 `process_user` 를 얻는다.
+            while getattr(named, "type", None) in (
+                "function_declarator",
+                "pointer_declarator",
+                "reference_declarator",
+            ):
+                inner = named.child_by_field_name("declarator")  # type: ignore[attr-defined]
+                if inner is None:
+                    break
+                named = inner
             text = named.text
             if isinstance(text, bytes):
                 return text.decode("utf-8", errors="replace").strip()[:120]
