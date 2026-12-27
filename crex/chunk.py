@@ -450,10 +450,14 @@ class Chunker:
                 hunk_start, hunk_end, symbol, len(source_lines)
             )
             changed = {n for n in added if start <= n <= end}
-            if not changed and hunk.added_linenos():
-                # 순수 삭제 hunk. 삭제 지점 주변을 리뷰 대상으로 삼는다.
-                changed = {hunk_start}
-            ranges.append((start, end, name, changed or {hunk_start}))
+            if not changed:
+                # 순수 삭제 hunk. 삭제 직후 생존 라인을 리뷰 대상으로 삼는다.
+                anchors = {
+                    n for n in _hunk_deletion_anchors(hunk, len(source_lines))
+                    if start <= n <= end
+                }
+                changed = anchors or {min(max(hunk_start, start), end)}
+            ranges.append((start, end, name, changed))
 
         merged = _merge_ranges(ranges, self.absolute_max_lines)
 
@@ -579,11 +583,40 @@ class Chunker:
         return start, end, symbol.name
 
 
+def _hunk_deletion_anchors(hunk: Hunk, total_lines: int) -> set[int]:
+    """순수 삭제 hunk 에서 실제 삭제가 일어난 위치의 신 파일 기준 앵커 라인 집합을 구한다.
+
+    `-U3` 문맥 시작점(`hunk.new_start`)은 삭제 지점보다 3줄 위(심지어 함수 밖 빈 줄)를
+    가리킬 수 있으므로, 각 삭제 블록 직후의 생존 라인(파일 끝 삭제면 직전 라인)을 앵커로 쓴다.
+    """
+    anchors: set[int] = set()
+    cursor = hunk.new_start
+    saw_deleted = False
+
+    for line in hunk.lines:
+        if line.status is LineStatus.DELETED:
+            saw_deleted = True
+            continue
+        if saw_deleted:
+            anchors.add(min(max(line.lineno, 1), max(total_lines, 1)))
+            saw_deleted = False
+        cursor = line.lineno + 1
+
+    if saw_deleted:
+        # 파일 맨 끝 라인이 삭제된 경우 마지막 생존 라인에 붙인다.
+        anchors.add(min(max(cursor, 1), max(total_lines, 1)))
+
+    return anchors
+
+
 def _hunk_new_range(hunk: Hunk, total_lines: int) -> tuple[int, int]:
     """hunk 가 신 파일에서 차지하는 라인 범위. 순수 삭제 hunk 도 안전하게 다룬다."""
     changed = [ln.lineno for ln in hunk.lines if ln.status is LineStatus.ADDED]
     if changed:
         return max(1, min(changed)), min(total_lines, max(changed))
+    anchors = _hunk_deletion_anchors(hunk, total_lines)
+    if anchors:
+        return min(anchors), max(anchors)
     anchor = min(max(hunk.new_start, 1), max(total_lines, 1))
     return anchor, anchor
 

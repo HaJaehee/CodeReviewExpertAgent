@@ -245,6 +245,42 @@ def test_render_window_for_verifier() -> None:
     _check(any("@15" in l for l in lines), "대상 라인 15가 윈도우에 포함되어야 함")
 
 
+def test_pure_deletion_hunk_anchors_to_surviving_line() -> None:
+    """추가 없이 삭제만 있는 hunk 는 -U3 문맥 첫 줄이 아니라 삭제 직후 생존 라인을 앵커로 삼아야 한다."""
+    new_source = (
+        "from auth import find_user\n"
+        "\n"
+        "def get_role(token: str) -> str:\n"
+        "    user = find_user(token)\n"
+        "    return user['role']\n"
+    )
+    diff = """\
+diff --git a/src/handler.py b/src/handler.py
+index 1111111..2222222 100644
+--- a/src/handler.py
++++ b/src/handler.py
+@@ -2,6 +2,4 @@ from auth import find_user
+ 
+ def get_role(token: str) -> str:
+     user = find_user(token)
+-    if user is None:
+-        return 'guest'
+     return user['role']
+"""
+    fd = parse_unified_diff(diff)[0]
+    chunks = Chunker().chunk_file(fd, new_source)
+    _check(len(chunks) == 1, f"청크 1개를 기대했으나 {len(chunks)}개")
+    chunk = chunks[0]
+    _check(
+        chunk.changed_linenos == {5},
+        f"순수 삭제 hunk 앵커는 L5(return user['role'])여야 하나 {sorted(chunk.changed_linenos)}",
+    )
+    _check(
+        chunk.enclosing_symbol == "get_role",
+        f"둘러싼 심볼이 get_role 이어야 하나 {chunk.enclosing_symbol!r}",
+    )
+
+
 TESTS = [
     test_parse_cpp_diff,
     test_chunk_cpp_expands_to_function,
@@ -255,6 +291,7 @@ TESTS = [
     test_chunk_ast_context_generated,
     test_oversized_chunk_partitioning,
     test_render_window_for_verifier,
+    test_pure_deletion_hunk_anchors_to_surviving_line,
 ]
 
 
