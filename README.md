@@ -1,6 +1,6 @@
 # CREX — 폐쇄망 sLLM 코드리뷰 파이프라인
 
-**버전 0.5** · **C**ode **R**eview **EX**pert Agent. 명령어와 패키지 이름은 소문자 `crex`를 사용합니다.
+**버전 1.0** · **C**ode **R**eview **EX**pert Agent. 명령어와 패키지 이름은 소문자 `crex`를 사용합니다.
 
 25~40B 규모의 로컬 모델(Qwen3.6, Gemma4)을 활용해 C++, C#, Python 코드를 리뷰합니다.
 모든 설계는 단 하나의 목표에 맞춰져 있습니다 — **모델의 환각(Hallucination)을 구조적으로 차단하는 것**입니다.
@@ -103,7 +103,7 @@ python tools/render_docs.py   # → docs/user_manual_html/index.html
 ## 빠른 시작
 
 ```bash
-python -m crex --version        # crex 0.5
+python -m crex --version        # crex 1.0
 cp crex.example.json crex.json  # 엔드포인트·모델명 수정
 python -m crex doctor           # 엔드포인트 연결 및 분석기 동작 상태 점검
 python -m crex review --from HEAD~1 --to HEAD
