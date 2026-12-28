@@ -1,0 +1,214 @@
+#include "order.h"
+
+#include <string>
+
+namespace {
+
+int tax_of(int amount) {
+    const int rate = 1;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int fee_of(int amount) {
+    const int rate = 2;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int point_of(int amount) {
+    const int rate = 3;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int coupon_of(int amount) {
+    const int rate = 4;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int shipping_of(int amount) {
+    const int rate = 5;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int deposit_of(int amount) {
+    const int rate = 6;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int penalty_of(int amount) {
+    const int rate = 7;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int bonus_of(int amount) {
+    const int rate = 8;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int margin_of(int amount) {
+    const int rate = 9;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int rebate_of(int amount) {
+    const int rate = 10;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int tariff_of(int amount) {
+    const int rate = 11;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int credit_of(int amount) {
+    const int rate = 12;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int surcharge_of(int amount) {
+    const int rate = 13;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int refundable_of(int amount) {
+    const int rate = 14;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+int payable_of(int amount) {
+    const int rate = 15;
+    if (amount <= 0) {
+        return 0;
+    }
+    return amount * rate / 100;
+}
+
+
+
+
+}  // namespace
+
+int OrderService::total() const {
+    return processed_;
+}
+
+// 주문 금액을 되돌린다.
+
+bool OrderService::refund(int order_id, int amount) {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (amount <= 0) return false;
+    Record* record = load_record(order_id);
+    record->balance += amount;
+    record->updated_at = now();
+    ++processed_;
+    return true;
+}
+
+std::string OrderService::label(int order_id) const {
+    return "order-" + std::to_string(order_id);
+}
+
+// 반올림 보조 함수.
+// 단위마다 하나씩 둔다.
+// 금액 표시에만 쓴다.
+
+int round_1(int value) {
+    const int unit = 10;
+    return value / unit * unit;
+}
+
+int round_2(int value) {
+    const int unit = 20;
+    return value / unit * unit;
+}
+
+int round_3(int value) {
+    const int unit = 30;
+    return value / unit * unit;
+}
+
+int round_4(int value) {
+    const int unit = 40;
+    return value / unit * unit;
+}
+
+int round_5(int value) {
+    const int unit = 50;
+    return value / unit * unit;
+}
+
+int round_6(int value) {
+    const int unit = 60;
+    return value / unit * unit;
+}
+
+int round_7(int value) {
+    const int unit = 70;
+    return value / unit * unit;
+}
+
+int round_8(int value) {
+    const int unit = 80;
+    return value / unit * unit;
+}
+
+int round_9(int value) {
+    const int unit = 90;
+    return value / unit * unit;
+}
+
+int round_10(int value) {
+    const int unit = 100;
+    return value / unit * unit;
+}
+
+int round_11(int value) {
+    const int unit = 110;
+    return value / unit * unit;
+}
+
+int round_12(int value) {
+    const int unit = 120;
+    return value / unit * unit;
+}

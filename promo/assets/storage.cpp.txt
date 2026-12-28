@@ -1,0 +1,15 @@
+#include "order.h"
+
+#include <map>
+
+static std::map<int, Record> g_rows;
+
+Record* load_record(int order_id) {
+    auto it = g_rows.find(order_id);
+    if (it == g_rows.end()) {
+        return nullptr;
+    }
+    return &it->second;
+}
+
+long now() { return 0; }

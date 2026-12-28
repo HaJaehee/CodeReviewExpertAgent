@@ -1,0 +1,24 @@
+/* 색은 관제 화면(crex/viz/web/style.css)의 역할을 그대로 쓴다:
+   생성=청록, 검증=보라, 유지=초록, 기각=적색. */
+@font-face{font-family:P;src:url(assets/fonts/PretendardVariable.woff2);font-weight:45 920}
+@font-face{font-family:J;src:url(assets/fonts/jetbrains-mono-latin-400-normal.woff2);font-weight:400}
+@font-face{font-family:J;src:url(assets/fonts/jetbrains-mono-latin-500-normal.woff2);font-weight:500}
+@font-face{font-family:J;src:url(assets/fonts/jetbrains-mono-latin-700-normal.woff2);font-weight:700}
+@font-face{font-family:J;src:url(assets/fonts/jetbrains-mono-latin-800-normal.woff2);font-weight:800}
+:root{--bg:#0b0e14;--panel:#12161f;--sunk:#0d1119;--line:#222a36;--fg:#dfe5ef;--dim:#8b97a8;--faint:#5c6779;
+--gen:#38bdf8;--ver:#a78bfa;--keep:#4ade80;--drop:#f87171;--warn:#fbbf24}
+*{box-sizing:border-box;margin:0}
+html,body{background:var(--bg);overflow:hidden}
+#stage{position:relative;width:1920px;height:1080px;overflow:hidden;background:var(--bg);color:var(--fg);font-family:P,sans-serif;word-break:keep-all;font-variant-ligatures:none}
+.sc{position:absolute;inset:0;overflow:hidden}
+.a{position:absolute;transform-origin:50% 50%}
+.m{font-family:J,P,monospace;white-space:pre}
+.h1{font-size:76px;font-weight:750;line-height:1.24;letter-spacing:-.03em;white-space:nowrap}
+.h2{font-size:38px;font-weight:450;line-height:1.45;color:var(--dim);letter-spacing:-.015em;white-space:nowrap}
+.w{display:inline-block;overflow:hidden;vertical-align:top;padding:.06em .04em .1em 0;margin-bottom:-.16em}
+.w>i{display:inline-block;font-style:normal;white-space:pre}
+.gen{color:var(--gen)}.ver{color:var(--ver)}.keep{color:var(--keep)}.drop{color:var(--drop)}.warn{color:var(--warn)}.dim{color:var(--dim)}.faint{color:var(--faint)}
+.pan{background:var(--panel);border:1.5px solid var(--line);border-radius:14px}
+.kw{color:#c4a7f5}.ty{color:#7cc7ea}.fn{color:#e6d08a}.nu{color:#e8a87c}.st{color:#a5d6a0}.cm{color:#5c6779}
+.ln{position:absolute;left:0;white-space:pre;font-family:J,P,monospace}
+code{font-family:J,P,monospace;font-size:.92em;color:#cfe3f3}
