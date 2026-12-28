@@ -1,6 +1,7 @@
 // 타임라인을 프레임으로 뽑아 mp4 로 묶는다.
 //   node promo/render.js                       → dist/crex-promo.mp4 (1080p60, 무음)
 //   node promo/render.js --stills 1.2,7,30.5   → 해당 시각의 정지 화면만
+//   node promo/render.js --cues                → 큐시트 CSV 만
 const {chromium}=require('playwright');const {spawn,execFileSync}=require('child_process');
 const http=require('http'),fs=require('fs'),path=require('path'),os=require('os');
 const arg=(k,d)=>{const i=process.argv.indexOf('--'+k);return i<0?d:process.argv[i+1]};
@@ -17,6 +18,7 @@ const srv=http.createServer((q,s)=>{const f=path.join(ROOT,path.normalize(decode
  await b0.close();
  const mmss=t=>`${String(Math.floor(t/60)).padStart(2,'0')}:${(t%60).toFixed(2).padStart(5,'0')}`;
  fs.writeFileSync(OUT.replace(/\.mp4$/,'-cues.csv'),'\ufeff시각(초),시각,장면,종류,내용\n'+cues.sort((a,b)=>a.t-b.t).map(c=>[c.t,mmss(c.t),c.scene,c.kind,`"${c.what.replace(/"/g,'""')}"`].join(',')).join('\n')+'\n');
+ if(process.argv.includes('--cues')){srv.close();return}
  const total=Math.round(dur*FPS),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'crex-promo-')),n=JOBS,parts=[];let done=0;
  // 구간을 나눠 각각 인코딩하고 이어 붙인다. 렌더가 t 의 순수 함수라 순서가 상관없다.
  await Promise.all([...Array(n)].map(async(_,j)=>{const a=Math.floor(total*j/n),z=Math.floor(total*(j+1)/n),f=path.join(tmp,`p${j}.mp4`);parts[j]=f;

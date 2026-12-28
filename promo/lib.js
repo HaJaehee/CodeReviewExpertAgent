@@ -30,6 +30,7 @@ const rnd=i=>{const x=Math.sin(i*127.1+311.7)*43758.5453;return x-Math.floor(x)}
 const SC=[],CUES=[];
 function scene(dur,name,build){const root=el(stage,'sc');const start=SC.reduce((a,s)=>a+s.dur,0);
  const cue=(at,kind,what)=>CUES.push({t:+(start+at).toFixed(2),scene:name,kind,what});
+ CUES.push({t:start,scene:name,kind:'장면',what:dur+'초'});
  const draw=build(root,cue,dur);SC.push({start,dur,name,root,draw})}
 let DUR=0;
 function renderAt(t){SC.forEach(s=>{const lt=t-s.start;const on=lt>=0&&lt<s.dur;s.root.style.display=on?'':'none';if(on)s.draw(lt)})}

@@ -1,23 +1,36 @@
 # CREX 홍보영상
 
-92초, 1920×1080, 60fps, 무음. 장면은 `scenes.js` 에 있고, 화면은 시각 `t` 하나로 결정된다.
+92초, 1920×1080, 60fps. 장면은 `scenes.js` 에 있고, 화면은 시각 `t` 하나로 결정된다.
 
 ```bash
 node promo/fetch-fonts.js           # 폰트를 npm 에서 받는다 (한 번만, 인터넷 필요)
-node promo/render.js                # dist/crex-promo.mp4 + 큐시트 CSV
+node promo/render.js                # dist/crex-promo.mp4 (무음) + 큐시트 CSV
 node promo/render.js --stills 34,57 # 해당 시각의 정지 화면만
 ```
 
 Playwright(Chromium)와 ffmpeg 가 필요하다. CREX 본체의 의존성이 아니며 반입 번들에도 넣지 않는다.
 `promo/` 를 웹 서버로 띄워 `index.html` 을 열면 브라우저에서 재생된다 (스페이스=정지, ←→=1초).
 
-## 소리를 넣을 때
-
-모든 장면 길이가 2초의 배수다. **120BPM** 음악을 0초부터 깔면 컷이 마디에 맞는다.
-`dist/crex-promo-cues.csv` 에 효과음 자리와 강조 지점이 초 단위로 있다. 장면을 고치면 다시 만들어진다.
+## 소리
 
 ```bash
-ffmpeg -i dist/crex-promo.mp4 -i music.wav -c:v copy -c:a aac -b:a 256k -shortest dist/crex-promo-music.mp4
+python promo/audio.py               # dist/crex-promo-sound.mp4 + 음악·효과음 트랙
+```
+
+배경음악과 효과음은 전부 `audio.py` 가 numpy 로 합성한다. 외부 음원이 없으므로 라이선스를 따질 것도 없다.
+시각은 `dist/crex-promo-cues.csv` 에서 읽는다. 장면 시각을 고쳤다면 `render.js` 로 영상을 다시 뽑고
+이 명령을 돌리면 소리도 따라간다. 소리를 정하지 않은 큐가 있으면 멈춘다.
+
+- **120BPM, A 단조.** 장면 길이가 모두 2초의 배수라 컷이 마디에 맞는다
+- **-14 LUFS**, 트루피크 -1dB 아래. 효과음이 나는 동안 음악을 최대 5dB 물린다
+- 86초 "침묵합니다" 에서는 실제로 소리를 비운다. 채우지 말 것
+
+음악만 바꾸려면 `crex-promo-sfx.wav` 를 남기고 `crex-promo-music.wav` 자리에 새 곡을 얹는다.
+
+```bash
+ffmpeg -i dist/crex-promo.mp4 -i 새곡.wav -i dist/crex-promo-sfx.wav \
+  -filter_complex "[1][2]amix=inputs=2:normalize=0,alimiter=limit=0.8:level=0[a]" \
+  -map 0:v -map "[a]" -c:v copy -c:a aac -b:a 256k -t 92 dist/crex-promo-custom.mp4
 ```
 
 ## 화면에 나오는 것 가운데 진짜와 예시
