@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .llm import LLMClient, estimate_tokens
 from .rules import Rule, Taxonomy, render_rules_for_prompt
 from .schema import Finding, ReviewChunk, Severity
+from .spec import SPEC_NONE_ID, SPEC_RULE_ID, SpecPack, render_specs_for_prompt
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +108,21 @@ RULECHECKER_USER = """\
 5. 발견된 결함이 있다면 findings 에 추가하라. 결함이 전혀 없을 때만 빈 목록을 반환하라.
 """
 
+SPEC_RULECHECKER_SYSTEM_PROMPT = """\
+## 요구사항·설계서(Spec) 대조 지침
+함께 제공되는 `## 대조할 요구사항 (Spec)` 항목과 실제 코드를 대조하라.
+- 제시된 코드의 실제 구현(수치, 경계 조건, 상태 전이, 반환값, 에러 코드, 호출 순서, 금지 동작 등)이 요구사항의 명시적 조건과 **직접 모순**될 때만 `rule_id = "any.spec-mismatch"` 로 지적하고, 반드시 해당하는 요구사항 ID 를 `spec_id` 에 정확히 기입하라.
+- 일반 코드 결함(`any.spec-mismatch` 외의 룰)에는 `spec_id` 를 `"NONE"` 으로 기입하라.
+- **단순 미포함/누락 추측 금지**: 이 코드 청크에 특정 요구사항의 기능이 보이지 않는다는 이유만으로 "미구현"이나 "누락"을 지적하지 마라(다른 파일이나 상위 호출부에 구현되어 있을 수 있다).
+- 요구사항의 `예외(지적 제외)` 조건에 해당하면 지적하지 마라.
+"""
+
+SPEC_RULECHECKER_SECTION_PROMPT = """\
+## 대조할 요구사항 (Spec)
+{specs}
+
+"""
+
 
 
 class RuleChecker:
@@ -121,6 +137,8 @@ class RuleChecker:
         max_workers: int = 4,
         restrict_lines: bool = True,
         exclude_rules: list[str] | set[str] | None = None,
+        spec: SpecPack | None = None,
+        spec_only: bool = False,
     ) -> None:
         self.client = client
         self.taxonomy = taxonomy
@@ -129,6 +147,8 @@ class RuleChecker:
         #: line 을 변경된 라인 집합으로 제한할지. 전체 파일 감사 모드에서는 끈다.
         self.restrict_lines = restrict_lines
         self.exclude_rules = set(exclude_rules) if exclude_rules else set()
+        self.spec = spec
+        self.spec_only = spec_only
         #: 청크별 호출 실패. 파이프라인이 결과에 실어 사용자에게 보여준다.
         #: 이걸 로그에만 남기면 "지적 0건"과 "전부 실패"가 구분되지 않는다.
         self.errors: list[str] = []
@@ -143,8 +163,17 @@ class RuleChecker:
         return [finding for batch in batches for finding in batch]
 
     def review_chunk(self, chunk: ReviewChunk) -> list[Finding]:
+        chunk_specs = self.spec.select_for_chunk(chunk) if self.spec else []
+        if self.spec_only and not chunk_specs:
+            log.debug("%s: 매칭되는 요구사항이 없어 spec_only 청크를 건너뜁니다", chunk.chunk_id)
+            return []
+
         rules = self.taxonomy.for_language(
-            chunk.language, exclude_rules=self.exclude_rules, path=chunk.path
+            chunk.language,
+            exclude_rules=self.exclude_rules,
+            path=chunk.path,
+            include_spec_rule=bool(chunk_specs),
+            spec_only=self.spec_only,
         )
         if not rules:
             log.debug("%s: 적용할 룰이 없습니다 (%s)", chunk.chunk_id, chunk.language.value)
@@ -155,13 +184,20 @@ class RuleChecker:
             log.debug("%s: 지적 가능한 라인이 없습니다", chunk.chunk_id)
             return []
 
+        spec_ids = [item.id for item in chunk_specs] if chunk_specs else None
         schema = build_findings_schema(
             rule_ids=[r.id for r in rules],
             allowed_lines=allowed_lines if self.restrict_lines else None,
             max_findings=self.max_findings,
+            spec_ids=spec_ids,
+        )
+        system_prompt = (
+            f"{RULECHECKER_SYSTEM}\n{SPEC_RULECHECKER_SYSTEM_PROMPT}"
+            if chunk_specs
+            else RULECHECKER_SYSTEM
         )
         max_in = getattr(self.client.config, "max_input_tokens", 8192)
-        sys_tokens = estimate_tokens(RULECHECKER_SYSTEM)
+        sys_tokens = estimate_tokens(system_prompt)
         user_budget = max(max_in - sys_tokens - 300, 512)
 
         code_text = chunk.render_code()
@@ -169,14 +205,13 @@ class RuleChecker:
         static_text = chunk.render_static_findings(max_items=6)
         rules_text = render_rules_for_prompt(rules)
 
-        user = RULECHECKER_USER.format(
-            path=chunk.path,
-            lang=chunk.language.value,
-            symbol_line=f"둘러싼 심볼: {chunk.enclosing_symbol}" if chunk.enclosing_symbol else "",
-            code=code_text,
-            ast_context=ast_text,
-            static_findings=static_text,
-            rules=rules_text,
+        user = _render_checker_user(
+            chunk=chunk,
+            code_text=code_text,
+            ast_text=ast_text,
+            static_text=static_text,
+            rules_text=rules_text,
+            specs=chunk_specs,
         )
 
         # 토큰 예산 초과 시 단계적 압축 적용 (비정상적으로 긴 라인 등에 대한 안전망)
@@ -188,14 +223,21 @@ class RuleChecker:
             ast_text = chunk.render_ast_context(compact=True)
             static_text = chunk.render_static_findings(max_items=3)
             rules_text = render_rules_for_prompt(rules[:10])
-            user = RULECHECKER_USER.format(
-                path=chunk.path,
-                lang=chunk.language.value,
-                symbol_line=f"둘러싼 심볼: {chunk.enclosing_symbol}" if chunk.enclosing_symbol else "",
-                code=code_text,
-                ast_context=ast_text,
-                static_findings=static_text,
-                rules=rules_text,
+            compact_specs = chunk_specs[:3] if chunk_specs else []
+            if compact_specs and len(compact_specs) < len(chunk_specs):
+                schema = build_findings_schema(
+                    rule_ids=[r.id for r in rules[:10]],
+                    allowed_lines=allowed_lines if self.restrict_lines else None,
+                    max_findings=self.max_findings,
+                    spec_ids=[item.id for item in compact_specs],
+                )
+            user = _render_checker_user(
+                chunk=chunk,
+                code_text=code_text,
+                ast_text=ast_text,
+                static_text=static_text,
+                rules_text=rules_text,
+                specs=compact_specs,
             )
 
         try:
@@ -203,7 +245,7 @@ class RuleChecker:
             # 숫자를 박아 두면 설정을 올려도 그대로라, 잘림을 겪은 사용자가
             # 설명서대로 값을 키워도 아무 일이 일어나지 않는다.
             response = self.client.complete_json(
-                RULECHECKER_SYSTEM, user, schema, schema_name="findings",
+                system_prompt, user, schema, schema_name="findings",
             )
         except Exception as exc:  # noqa: BLE001 - 청크 하나가 실패해도 나머지는 진행한다
             log.warning("%s 리뷰 실패: %s", chunk.chunk_id, exc)
@@ -254,21 +296,60 @@ class RuleChecker:
                 continue
 
             suggestion = str(item.get("suggestion", "")).strip()
+            raw_spec_id = str(item.get("spec_id", "") or "").strip()
+            spec_id: str | None = None
+            severity_cap = rule.severity
+            if rule.id == SPEC_RULE_ID:
+                if raw_spec_id and raw_spec_id.upper() != SPEC_NONE_ID:
+                    spec_id = raw_spec_id
+                    if self.spec is not None:
+                        matched_req = self.spec.by_id(spec_id)
+                        if matched_req is not None:
+                            severity_cap = matched_req.severity
+
             findings.append(
                 Finding(
                     path=chunk.path,
                     line=line,
                     dimension=rule.dimension,
-                    # 심각도는 택소노미가 정한다. 모델이 정하게 두면 전부 high 가 된다.
-                    severity=_severity_of(item.get("severity"), rule.severity),
+                    # 심각도는 택소노미(스펙 룰은 요구사항 심각도)가 정한다. 모델이 정하게 두면 전부 high 가 된다.
+                    severity=_severity_of(item.get("severity"), severity_cap),
                     rule_id=rule.id,
                     message=message,
                     suggestion=suggestion or None,
                     chunk_id=chunk.chunk_id,
+                    spec_id=spec_id,
                 )
             )
 
         return findings
+
+
+def _render_checker_user(
+    *,
+    chunk: ReviewChunk,
+    code_text: str,
+    ast_text: str,
+    static_text: str,
+    rules_text: str,
+    specs: list,
+) -> str:
+    rendered = RULECHECKER_USER.format(
+        path=chunk.path,
+        lang=chunk.language.value,
+        symbol_line=f"둘러싼 심볼: {chunk.enclosing_symbol}" if chunk.enclosing_symbol else "",
+        code=code_text,
+        ast_context=ast_text,
+        static_findings=static_text,
+        rules=rules_text,
+    )
+    if not specs:
+        return rendered
+    spec_section = SPEC_RULECHECKER_SECTION_PROMPT.format(specs=render_specs_for_prompt(specs))
+    marker = "## 적용할 룰"
+    if marker in rendered:
+        return rendered.replace(marker, f"{spec_section}{marker}", 1)
+    return f"{rendered}\n{spec_section}"
 
 
 def build_findings_schema(
@@ -276,16 +357,41 @@ def build_findings_schema(
     rule_ids: list[str],
     allowed_lines: list[int] | None,
     max_findings: int = MAX_FINDINGS_PER_CHUNK,
+    spec_ids: list[str] | None = None,
 ) -> dict:
     """지적 목록 스키마를 만든다.
 
-    `rule_ids` 와 `allowed_lines` 를 enum 으로 박아 넣는 것이 핵심이다.
-    guided decoding 이 이 범위 밖의 토큰을 생성 자체에서 막는다.
+    `rule_ids` 와 `allowed_lines` (스펙 활성화 시 `spec_ids` 포함) 를 enum 으로
+    박아 넣는 것이 핵심이다. guided decoding 이 이 범위 밖의 토큰을 생성 자체에서 막는다.
     """
     line_schema: dict = {"type": "integer", "description": "지적 대상 라인 번호"}
     if allowed_lines:
         # 변경된 라인만 허용 → 라인 번호 환각이 생성 단계에서 불가능해진다.
         line_schema = {"type": "integer", "enum": allowed_lines}
+
+    item_properties: dict = {
+        "line": line_schema,
+        "rule_id": {"type": "string", "enum": rule_ids},
+        "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+        "message": {
+            "type": "string",
+            "maxLength": 400,
+            "description": "지적 내용 (코드 인용 시 작은따옴표(') 또는 백틱(`) 사용)",
+        },
+        "suggestion": {
+            "type": "string",
+            "maxLength": 400,
+            "description": "개선 코드 제안 (코드 인용 시 작은따옴표(') 또는 백틱(`) 사용)",
+        },
+    }
+    required = ["line", "rule_id", "severity", "message"]
+    if spec_ids:
+        item_properties["spec_id"] = {
+            "type": "string",
+            "enum": [SPEC_NONE_ID, *spec_ids],
+            "description": "any.spec-mismatch 룰에 해당하는 요구사항 ID (일반 결함은 NONE)",
+        }
+        required.append("spec_id")
 
     return {
         "type": "object",
@@ -295,23 +401,8 @@ def build_findings_schema(
                 "maxItems": max_findings,
                 "items": {
                     "type": "object",
-                    "properties": {
-                        "line": line_schema,
-                        "rule_id": {"type": "string", "enum": rule_ids},
-                        "severity": {"type": "string", "enum": ["high", "medium", "low"]},
-                        "message": {
-                            "type": "string",
-                            "maxLength": 400,
-                            "description": "지적 내용 (코드 인용 시 작은따옴표(') 또는 백틱(`) 사용)",
-                        },
-                        "suggestion": {
-                            "type": "string",
-                            "maxLength": 400,
-                            "description": "개선 코드 제안 (코드 인용 시 작은따옴표(') 또는 백틱(`) 사용)",
-                        },
-                    },
-
-                    "required": ["line", "rule_id", "severity", "message"],
+                    "properties": item_properties,
+                    "required": required,
                     "additionalProperties": False,
                 },
             }

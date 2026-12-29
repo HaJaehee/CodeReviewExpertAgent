@@ -563,3 +563,22 @@ null/None/nullptr 일 가능성이 있는 포인터나 객체를 사전 검증 �
 멤버에 접근하여 런타임 널 포인터 역참조 또는 NullReferenceException/AttributeError 크래시를 유발하는 경우.
 """
 counter = "널이 될 수 없는 non-null 타입이거나 직전 코드에서 널 체크가 수행된 경우는 지적하지 않는다."
+
+[[rule]]
+id = "any.spec-mismatch"
+language = "any"
+dimension = "code_defect"
+severity = "high"
+chunk_local = true
+requires_spec = true
+title = "요구사항·설계서(Spec)와의 직접적 불일치"
+criteria = """
+함께 제공된 요구사항(Spec) 항목의 명시적 조건(수치, 경계값, 상태 전이, 반환값,
+에러 코드, 호출 순서, 금지 동작 등)과 제시된 코드의 실제 구현이 직접적으로
+모순되는 경우. 반드시 해당 요구사항의 spec_id 를 함께 지정한다.
+"""
+counter = """
+이 청크에 해당 요구사항의 기능이 단순히 등장하지 않는다는 이유만으로 '누락'이나
+'미구현'을 지적하지 않는다(다른 파일이나 상위 호출부에 구현되어 있을 수 있다).
+요구사항의 예외(지적 제외) 조건에 해당하는 경우나 구현과 요구사항이 양립 가능한 경우도 지적하지 않는다.
+"""

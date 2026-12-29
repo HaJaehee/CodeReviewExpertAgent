@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .config import Config
 from .gitio import GitError, diff_range, diff_staged, diff_working_tree, merge_base
@@ -24,6 +24,7 @@ from .paths import MAX_SCAN_FILES, TooManyFiles, expand_paths
 from .pipeline import Pipeline
 from .report import write_all
 from .schema import ReviewResult
+from .spec import SpecError, SpecPack, load_spec_file, merge_specs, parse_requirements
 from .workspace import Workspace, WorkspaceError, switch
 
 log = logging.getLogger(__name__)
@@ -66,10 +67,14 @@ class ReviewService:
         paths: list[str] | None = None,
         *,
         use_merge_base: bool = True,
+        requirements: list[dict[str, Any] | str] | None = None,
+        spec_file: str | None = None,
+        spec_only: bool = False,
     ) -> str:
         """두 참조 사이의 변경을 리뷰한다."""
         if not from_ref:
             raise ReviewRequestError("from_ref 가 필요합니다")
+        spec = self._resolve_spec(requirements, spec_file, spec_only)
 
         base = from_ref
         if use_merge_base:
@@ -84,25 +89,51 @@ class ReviewService:
 
         return self._review_diff_text(
             _guard_git(lambda: diff_range(self.repo_root, base, to_ref)),
-            paths, "review_diff",
+            paths, "review_diff", spec=spec, spec_only=spec_only,
         )
 
-    def review_staged(self, paths: list[str] | None = None) -> str:
+    def review_staged(
+        self,
+        paths: list[str] | None = None,
+        *,
+        requirements: list[dict[str, Any] | str] | None = None,
+        spec_file: str | None = None,
+        spec_only: bool = False,
+    ) -> str:
         """스테이징된 변경을 리뷰한다."""
+        spec = self._resolve_spec(requirements, spec_file, spec_only)
         return self._review_diff_text(
-            _guard_git(lambda: diff_staged(self.repo_root)), paths, "review_staged"
+            _guard_git(lambda: diff_staged(self.repo_root)),
+            paths, "review_staged", spec=spec, spec_only=spec_only,
         )
 
-    def review_working_tree(self, paths: list[str] | None = None) -> str:
+    def review_working_tree(
+        self,
+        paths: list[str] | None = None,
+        *,
+        requirements: list[dict[str, Any] | str] | None = None,
+        spec_file: str | None = None,
+        spec_only: bool = False,
+    ) -> str:
         """커밋하지 않은 모든 변경을 리뷰한다."""
+        spec = self._resolve_spec(requirements, spec_file, spec_only)
         return self._review_diff_text(
-            _guard_git(lambda: diff_working_tree(self.repo_root)), paths, "review_working_tree"
+            _guard_git(lambda: diff_working_tree(self.repo_root)),
+            paths, "review_working_tree", spec=spec, spec_only=spec_only,
         )
 
-    def review_file(self, path: str) -> str:
+    def review_file(
+        self,
+        path: str,
+        *,
+        requirements: list[dict[str, Any] | str] | None = None,
+        spec_file: str | None = None,
+        spec_only: bool = False,
+    ) -> str:
         """파일을 통째로 감사한다 (단일 파일 또는 쉼표 구분 복수 파일 지원)."""
         if not path:
             raise ReviewRequestError("path 가 필요합니다")
+        spec = self._resolve_spec(requirements, spec_file, spec_only)
 
         raw_targets = [p.strip() for p in path.split(",") if p.strip()] or [path]
         expansion = _guard_paths(
@@ -113,13 +144,24 @@ class ReviewService:
                 f"{path} 는 리뷰 대상이 아닙니다 "
                 f"(지원 언어가 아니거나 exclude 규칙에 걸림). {expansion.summary()}"
             )
-        result = self.pipeline_factory(self.config).run_scan(expansion.files, self.repo_root)
+        result = self.pipeline_factory(self.config).run_scan(
+            expansion.files, self.repo_root, spec=spec, spec_only=spec_only,
+        )
         return self.summarize(result, "review_file")
 
-    def review_directory(self, path: str, recursive: bool = True) -> str:
+    def review_directory(
+        self,
+        path: str,
+        recursive: bool = True,
+        *,
+        requirements: list[dict[str, Any] | str] | None = None,
+        spec_file: str | None = None,
+        spec_only: bool = False,
+    ) -> str:
         """폴더 아래 지원 언어 파일을 전부 감사한다."""
         if not path:
             raise ReviewRequestError("path 가 필요합니다")
+        spec = self._resolve_spec(requirements, spec_file, spec_only)
 
         expansion = _guard_paths(
             lambda: expand_paths(self.repo_root, [path], recursive=recursive)
@@ -128,7 +170,9 @@ class ReviewService:
             raise ReviewRequestError(f"{path} 아래에 리뷰할 파일이 없습니다. {expansion.summary()}")
 
         log.info("%s 감사: %s", path, expansion.summary())
-        result = self.pipeline_factory(self.config).run_scan(expansion.files, self.repo_root)
+        result = self.pipeline_factory(self.config).run_scan(
+            expansion.files, self.repo_root, spec=spec, spec_only=spec_only,
+        )
         return self.summarize(result, "review_directory")
 
     def set_workspace(self, path: str) -> str:
@@ -180,11 +224,45 @@ class ReviewService:
 
     # -- 내부 -------------------------------------------------------------
 
-    def _review_diff_text(self, diff: str, paths: list[str] | None, tool: str) -> str:
+    def _resolve_spec(
+        self,
+        requirements: list[dict[str, Any] | str] | None,
+        spec_file: str | None,
+        spec_only: bool,
+    ) -> SpecPack | None:
+        packs: list[SpecPack] = []
+        try:
+            if spec_file and spec_file.strip():
+                packs.append(
+                    load_spec_file(
+                        spec_file.strip(), repo_root=self.repo_root, confine_to_repo=True
+                    )
+                )
+            if requirements:
+                packs.append(parse_requirements(requirements, source="inline"))
+            spec = merge_specs(*packs)
+        except SpecError as exc:
+            raise ReviewRequestError(str(exc)) from exc
+
+        if spec_only and spec is None:
+            raise ReviewRequestError(
+                "spec_only 옵션을 사용하려면 requirements 또는 spec_file 중 하나 이상이 필요합니다"
+            )
+        return spec
+
+    def _review_diff_text(
+        self,
+        diff: str,
+        paths: list[str] | None,
+        tool: str,
+        *,
+        spec: SpecPack | None = None,
+        spec_only: bool = False,
+    ) -> str:
         if not diff.strip():
             return "변경된 내용이 없습니다."
         result = self.pipeline_factory(self.config).run_diff(
-            diff, self.repo_root, only_paths=paths
+            diff, self.repo_root, only_paths=paths, spec=spec, spec_only=spec_only,
         )
         return self.summarize(result, tool)
 
@@ -217,9 +295,10 @@ class ReviewService:
 
         lines = [f"지적 {len(result.kept)}건 ({header})", ""]
         for index, finding in enumerate(result.kept[:SUMMARY_MAX_FINDINGS], 1):
+            rule_tag = f"{finding.rule_id} / {finding.spec_id}" if finding.spec_id else finding.rule_id
             lines.append(
                 f"{index}. {finding.path}:{finding.line} "
-                f"[{finding.rule_id}] {_one_line(finding.message)}"
+                f"[{rule_tag}] {_one_line(finding.message)}"
             )
         if len(result.kept) > SUMMARY_MAX_FINDINGS:
             lines.append(f"... 외 {len(result.kept) - SUMMARY_MAX_FINDINGS}건")

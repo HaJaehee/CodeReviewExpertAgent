@@ -31,6 +31,7 @@ from .ground import GroundingGate
 from .pipeline import Pipeline
 from .report import to_markdown, write_all
 from .rules import load_taxonomy
+from .spec import SpecError, SpecPack, load_spec_file, merge_specs
 from .workspace import (
     Workspace,
     persist_compile_commands_dir,
@@ -87,10 +88,12 @@ def _build_parser() -> argparse.ArgumentParser:
     source.add_argument("--diff-file", type=Path, help="파일에서 unified diff 를 읽습니다")
     review.add_argument("--from", dest="from_ref", default=None, help="비교 시작 ref")
     review.add_argument("--to", dest="to_ref", default="HEAD", help="비교 끝 ref")
+    _add_spec_args(review)
     _add_output_args(review)
 
     scan = sub.add_parser("scan", help="파일 전체를 감사합니다 (diff 없음)", parents=[common])
     scan.add_argument("paths", nargs="+", help="저장소 루트 기준 상대 경로")
+    _add_spec_args(scan)
     _add_output_args(scan)
 
     compiledb = sub.add_parser(
@@ -168,15 +171,51 @@ def _add_global_args(parser: argparse.ArgumentParser, *, suppress: bool = False)
     parser.add_argument("-v", "--verbose", action="store_true", default=default_verbose)
 
 
+def _add_spec_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--spec",
+        action="append",
+        default=[],
+        type=Path,
+        dest="spec_files",
+        metavar="FILE",
+        help="대조할 요구사항·설계서(JSON/Markdown) 파일 경로. 여러 번 지정할 수 있습니다",
+    )
+    parser.add_argument(
+        "--spec-only",
+        action="store_true",
+        help="일반 코드 결함 대신 요구사항(Spec) 불일치 검증만 실행합니다",
+    )
+
+
 def _add_output_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", type=Path, default=None, help="결과를 쓸 디렉터리 (미지정 시 stdout)")
     parser.add_argument("--stem", default="review", help="출력 파일명 접두어")
+
+
+def _load_cli_spec(args: argparse.Namespace, workspace: Workspace) -> tuple[SpecPack | None, bool]:
+    spec_files: list[Path] = getattr(args, "spec_files", None) or []
+    spec_only = bool(getattr(args, "spec_only", False))
+    if not spec_files:
+        if spec_only:
+            print("--spec-only 옵션은 --spec 파일과 함께 사용해야 합니다.", file=sys.stderr)
+            return None, False
+        return None, True
+    try:
+        packs = [load_spec_file(p, repo_root=workspace.root) for p in spec_files]
+        return merge_specs(*packs), True
+    except SpecError as exc:
+        print(f"스펙 오류: {exc}", file=sys.stderr)
+        return None, False
 
 
 # --------------------------------------------------------------------------
 
 
 def _cmd_review(args: argparse.Namespace, workspace: Workspace) -> int:
+    spec, ok = _load_cli_spec(args, workspace)
+    if not ok:
+        return 2
     diff_text = _collect_diff(args, workspace)
     if diff_text is None:
         return 2
@@ -187,15 +226,22 @@ def _cmd_review(args: argparse.Namespace, workspace: Workspace) -> int:
     log = logging.getLogger(__name__)
     log.info("워크스페이스: %s", workspace.describe())
     log.info("설정: %s", workspace.config.describe())
-    result = Pipeline(workspace.config).run_diff(diff_text, workspace.root)
+    result = Pipeline(workspace.config).run_diff(
+        diff_text, workspace.root, spec=spec, spec_only=bool(getattr(args, "spec_only", False)),
+    )
     return _emit(result, args)
 
 
 def _cmd_scan(args: argparse.Namespace, workspace: Workspace) -> int:
+    spec, ok = _load_cli_spec(args, workspace)
+    if not ok:
+        return 2
     log = logging.getLogger(__name__)
     log.info("워크스페이스: %s", workspace.describe())
     log.info("설정: %s", workspace.config.describe())
-    result = Pipeline(workspace.config).run_scan(args.paths, workspace.root)
+    result = Pipeline(workspace.config).run_scan(
+        args.paths, workspace.root, spec=spec, spec_only=bool(getattr(args, "spec_only", False)),
+    )
     return _emit(result, args)
 
 

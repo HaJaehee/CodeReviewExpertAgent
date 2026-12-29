@@ -110,6 +110,7 @@ class FakeVLLM:
             props = items.get("properties", {})
             allowed_lines = props.get("line", {}).get("enum")
             allowed_rules = props.get("rule_id", {}).get("enum")
+            allowed_specs = props.get("spec_id", {}).get("enum")
             for finding in content.get("findings", []):
                 if allowed_lines is not None and finding.get("line") not in allowed_lines:
                     self.schema_violations.append(
@@ -118,6 +119,10 @@ class FakeVLLM:
                 if allowed_rules is not None and finding.get("rule_id") not in allowed_rules:
                     self.schema_violations.append(
                         f"rule_id {finding.get('rule_id')!r} 이 enum 밖"
+                    )
+                if allowed_specs is not None and finding.get("spec_id") not in allowed_specs:
+                    self.schema_violations.append(
+                        f"spec_id {finding.get('spec_id')!r} 이 enum {allowed_specs} 밖"
                     )
 
 

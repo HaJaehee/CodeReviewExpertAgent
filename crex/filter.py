@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from .llm import LLMClient, estimate_tokens
 from .rules import is_rule_excluded
 from .schema import Finding, FilterVerdict, RejectReason, ReviewChunk
+from .spec import SPEC_RULE_ID, SpecPack
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +115,24 @@ VERIFIER_USER = """\
 3. **간결한 추론**: 판단에 필요한 핵심적인 생각만 간결히 수행하고, 너무 긴 생각에 빠지지 말고 신속히 최종 JSON 객체로 답변하라.
 """
 
+SPEC_VERIFIER_SYSTEM_PROMPT = """\
+## 요구사항·설계서(Spec) 불일치 검증 기준
+이 지적은 `any.spec-mismatch` 로 제기된 요구사항 불일치 주장이다. 함께 제공된 `## 대조할 요구사항 원문 (Spec)` 과 코드를 대조하라.
+- 승인("yes"): 코드의 실제 구현(상수, 조건식, 반환값, 에러 코드, 상태 전이, 금지 동작 등)이 요구사항의 명시적 조건과 **직접 모순**되며, 예외(적용 제외) 조건에 해당하지 않는 경우.
+- 기각("no"):
+  1. 이 코드 스니펫에 해당 기능이 단순히 등장하지 않는다는 이유만으로 '누락' 또는 '미구현'이라고 단정한 경우 (다른 파일·상위 호출부에 구현되어 있을 수 있다 — reason 에 '단순 미포함' 사유를 명시하라).
+  2. 요구사항의 예외(적용 제외) 조건에 해당하는 경우.
+  3. 코드 동작과 요구사항 원문이 실제로는 양립 가능하거나 요구사항 원문을 과도하게 확대 해석한 경우.
+"""
+
+SPEC_VERIFIER_SECTION_PROMPT = """\
+
+## 대조할 요구사항 원문 (Spec)
+{spec_block}
+"""
+
+_OMISSION_KEYWORDS = ("단순 미포함", "미구현", "누락 추측", "다른 파일", "다른 함수")
+
 
 
 
@@ -148,6 +167,7 @@ class ReviewFilter:
         require_changed_line: bool = True,
         max_workers: int = 4,
         exclude_rules: list[str] | set[str] | None = None,
+        spec: SpecPack | None = None,
     ) -> None:
         self.client = client
         self.chunks = chunks
@@ -156,6 +176,7 @@ class ReviewFilter:
         self.require_changed_line = require_changed_line
         self.max_workers = max_workers
         self.exclude_rules = set(exclude_rules) if exclude_rules else set()
+        self.spec = spec
         self.stats = FilterStats()
         #: 검증 호출 자체가 실패한 건. 기각과는 구분해서 올린다 — 전자는 설비
         #: 고장이고 후자는 정상 동작이다.
@@ -172,7 +193,7 @@ class ReviewFilter:
         # 1단계: 결정론적 검사. LLM 을 부르지 않고 끝나는 것들을 먼저 쳐낸다.
         candidates: list[tuple[Finding, ReviewChunk]] = []
         rejected: list[FilterVerdict] = []
-        seen: set[tuple[str, int, str]] = set()
+        seen: set[tuple[str, int, str, str]] = set()
 
         for finding in findings:
             verdict = self._check_deterministic(finding, seen)
@@ -182,7 +203,7 @@ class ReviewFilter:
                 continue
             chunk = self._resolve_chunk(finding)
             assert chunk is not None  # _check_deterministic 이 이미 확인했다
-            seen.add((finding.path, finding.line, finding.rule_id))
+            seen.add((finding.path, finding.line, finding.rule_id, finding.spec_id or ""))
             candidates.append((finding, chunk))
 
         if not candidates:
@@ -210,10 +231,10 @@ class ReviewFilter:
     # -- 1단계: 결정론적 -----------------------------------------------------
 
     def _check_deterministic(
-        self, finding: Finding, seen: set[tuple[str, int, str]]
+        self, finding: Finding, seen: set[tuple[str, int, str, str]]
     ) -> FilterVerdict | None:
         """기각이면 판정을, 통과면 None 을 돌려준다."""
-        key = (finding.path, finding.line, finding.rule_id)
+        key = (finding.path, finding.line, finding.rule_id, finding.spec_id or "")
         if key in seen:
             return FilterVerdict(
                 finding, False, "동일 라인·동일 룰의 중복 지적",
@@ -228,6 +249,14 @@ class ReviewFilter:
                 f"제외 규칙에 지정된 룰입니다 ({finding.rule_id})",
                 RejectReason.RULE_EXCLUDED, short_circuited=True,
             )
+
+        if finding.rule_id == SPEC_RULE_ID:
+            if not finding.spec_id or self.spec is None or self.spec.by_id(finding.spec_id) is None:
+                return FilterVerdict(
+                    finding, False,
+                    f"전달된 요구사항 목록에 없는 spec_id 입니다 ({finding.spec_id or '미지정'})",
+                    RejectReason.INVALID_SPEC_REF, short_circuited=True,
+                )
 
         chunk = self._resolve_chunk(finding)
         if chunk is None:
@@ -351,21 +380,41 @@ class ReviewFilter:
         return f"\n## 연관 심볼 및 피호출 함수 정의 (창 외부 문맥)\n{body}\n"
 
     def _verify_llm(self, finding: Finding, chunk: ReviewChunk) -> FilterVerdict:
-        suggestion_block = (
-            f"- 제안된 수정: {finding.suggestion}\n" if finding.suggestion else ""
-        )
+        suggestion_lines = []
+        if finding.spec_id:
+            suggestion_lines.append(f"- 요구사항 ID: {finding.spec_id}\n")
+        if finding.suggestion:
+            suggestion_lines.append(f"- 제안된 수정: {finding.suggestion}\n")
+        suggestion_block = "".join(suggestion_lines)
         symbol_line = (
             f"둘러싼 심볼: {chunk.enclosing_symbol}" if chunk.enclosing_symbol else ""
         )
         code_window = chunk.render_window(finding.line, window=25)
         related_block = self._resolve_related_context(finding, chunk, window=25)
 
+        spec_item = (
+            self.spec.by_id(finding.spec_id)
+            if (self.spec is not None and finding.spec_id)
+            else None
+        )
+        spec_block = (
+            SPEC_VERIFIER_SECTION_PROMPT.format(spec_block=spec_item.render_for_verifier())
+            if spec_item is not None
+            else ""
+        )
+        system_prompt = (
+            f"{VERIFIER_SYSTEM}\n{SPEC_VERIFIER_SYSTEM_PROMPT}"
+            if spec_item is not None
+            else VERIFIER_SYSTEM
+        )
+
+        combined_related = f"{related_block}{spec_block}"
         user = VERIFIER_USER.format(
             path=finding.path,
             symbol_line=symbol_line,
             lang=chunk.language.value,
             code=code_window,
-            related_block=related_block,
+            related_block=combined_related,
             line=finding.line,
             dimension=finding.dimension.value,
             severity=finding.severity.value,
@@ -374,16 +423,17 @@ class ReviewFilter:
             suggestion_block=suggestion_block,
         )
 
-        # 검증기 입력 토큰 예산 초과 방어: 예산 초과 시 창 외부 보조 문맥을 생략하여 핵심 코드 창을 보호
+        # 검증기 입력 토큰 예산 초과 방어: 예산 초과 시 창 외부 보조 문맥을 먼저 생략하고
+        # 스펙 원문(spec_block)과 핵심 코드 창을 끝까지 보호한다.
         max_in = getattr(self.client.config, "max_input_tokens", 4096) if hasattr(self.client, "config") else 4096
-        verifier_budget = max(max_in - estimate_tokens(VERIFIER_SYSTEM) - 250, 512)
+        verifier_budget = max(max_in - estimate_tokens(system_prompt) - 250, 512)
         if related_block and estimate_tokens(user) > verifier_budget:
             user = VERIFIER_USER.format(
                 path=finding.path,
                 symbol_line=symbol_line,
                 lang=chunk.language.value,
                 code=code_window,
-                related_block="",
+                related_block=spec_block,
                 line=finding.line,
                 dimension=finding.dimension.value,
                 severity=finding.severity.value,
@@ -396,7 +446,7 @@ class ReviewFilter:
             # 예산은 설정(llm.verifier.max_output_tokens)이 정한다 — 검증용으로
             # 상한이 이미 조여져 있다. 여기에 숫자를 박으면 그 설정이 죽는다.
             response = self.client.complete_json(
-                VERIFIER_SYSTEM, user, VERDICT_SCHEMA, schema_name="verdict",
+                system_prompt, user, VERDICT_SCHEMA, schema_name="verdict",
             )
         except Exception as exc:  # noqa: BLE001 - 검증 실패는 보수적으로 기각한다
             log.warning("검증 호출 실패 (%s:%d): %s", finding.path, finding.line, exc)
@@ -416,9 +466,12 @@ class ReviewFilter:
             )
 
         if response.get("verdict") != "yes":
+            reject_reason = RejectReason.VERDICT_NO
+            if finding.rule_id == SPEC_RULE_ID and any(kw in reason for kw in _OMISSION_KEYWORDS):
+                reject_reason = RejectReason.SPEC_OMISSION_ONLY
             return FilterVerdict(
                 finding, False, reason or "검증자가 근거 부족으로 기각",
-                RejectReason.VERDICT_NO,
+                reject_reason,
             )
 
         finding.verifier_comment = reason or "검증 통과"

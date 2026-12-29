@@ -87,6 +87,7 @@ python tools/render_docs.py   # → docs/user_manual_html/index.html
 |---|---|
 | [시작하기](docs/user_manual/getting-started.md) | 설치, 첫 실행, 리포트 읽는 법 |
 | [워크플로](docs/user_manual/workflow.md) | Zed에서 리뷰 실행하기, 지적 사항 대응 절차 |
+| [요구사항 대조 리뷰](docs/user_manual/spec-review.md) | 요구사항·설계서(Spec Pack) 대조 검증, MADO 협업 |
 | [설정](docs/user_manual/configuration.md) | `crex.json` 전체 설정 항목 안내 |
 | [제외 규칙 (.crexignore)](docs/user_manual/crexignore.md) | 경로·전역 룰·파일별 룰 제외 패턴 작성법 |
 | [정적분석 도구](docs/user_manual/analyzers.md) | `clang-tidy`·`cppcheck`·`ruff` 설치, 라이선스, 반입 절차 |

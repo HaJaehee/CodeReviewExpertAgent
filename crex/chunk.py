@@ -35,9 +35,9 @@ FALLBACK_CONTEXT_LINES = 6
 ABSOLUTE_MAX_LINES = 150
 
 
-def calculate_safe_max_lines(max_input_tokens: int) -> int:
+def calculate_safe_max_lines(max_input_tokens: int, *, extra_overhead: int = 0) -> int:
     """max_input_tokens 에 맞춰 프롬프트 오버헤드를 제외한 안전한 최대 청크 라인 수를 자동 계산한다."""
-    overhead = min(3200, int(max_input_tokens * 0.45))
+    overhead = min(3200, int(max_input_tokens * 0.45)) + max(extra_overhead, 0)
     code_token_budget = max(max_input_tokens - overhead, 500)
     safe_lines = int(code_token_budget / 30)
     return max(20, min(safe_lines, 250))

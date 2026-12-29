@@ -46,6 +46,7 @@ import inspect
 import logging
 import os
 import sys
+from typing import Any
 
 # FastMCP 는 기동할 때 pypi.org 에 새 버전이 있는지 물어본다. 폐쇄망에서는
 # 나가지도 못하고, 나가려 시도하는 것 자체가 반입 심사에서 걸린다.
@@ -88,11 +89,13 @@ mcp = FastMCP(
     instructions=(
         "Code review tool for C++, C# and Python. When the user asks for a review "
         "of their changes, call review_staged; when they ask to compare against a "
-        "branch, call review_diff. Pass the returned summary through as-is: do not "
-        "reword findings and do not add findings of your own — the judgement is the "
-        "tool's, not yours. Check which repository is under review with "
-        "get_workspace, and change it with set_workspace only when the user names "
-        "another one."
+        "branch, call review_diff. To verify code against extracted requirements or "
+        "a design spec, pass spec_file (preferred for multi-item JSON spec packs "
+        "inside the workspace) or inline requirements. Pass the returned summary "
+        "through as-is: do not reword findings and do not add findings of your own "
+        "— the judgement is the tool's, not yours. Check which repository is under "
+        "review with get_workspace, and change it with set_workspace only when the "
+        "user names another one."
     ),
 )
 
@@ -124,7 +127,12 @@ def _call(action) -> str:
 
 
 @mcp.tool
-def review_staged(paths: list[str] | None = None) -> str:
+def review_staged(
+    paths: list[str] | None = None,
+    requirements: list[dict[str, Any] | str] | None = None,
+    spec_file: str | None = None,
+    spec_only: bool = False,
+) -> str:
     """Review the staged changes (git diff --cached).
 
     This is the self-check before committing, and the most common request by far.
@@ -134,25 +142,49 @@ def review_staged(paths: list[str] | None = None) -> str:
         paths: Paths relative to the repository root — files or directories. Narrows
             the review to those paths, for when only one module of a large change
             matters.
+        requirements: Optional inline list of requirements to verify code against.
+            Each item may be a string ("REQ-01: ...") or a dict with keys id,
+            condition, and optional title, counter, source_ref, target_paths, severity.
+        spec_file: Optional path (relative to the repository root) to a JSON Spec Pack
+            or Markdown requirements file. Preferred when passing many items.
+        spec_only: When true, run only requirement mismatch checks (requires
+            requirements or spec_file).
 
     Returns:
         A summary of the findings and the path to the full report. Says so plainly
         when there is nothing to report.
     """
-    return _call(lambda: service().review_staged(paths))
+    return _call(
+        lambda: service().review_staged(
+            paths, requirements=requirements, spec_file=spec_file, spec_only=spec_only,
+        )
+    )
 
 
 @mcp.tool
-def review_working_tree(paths: list[str] | None = None) -> str:
+def review_working_tree(
+    paths: list[str] | None = None,
+    requirements: list[dict[str, Any] | str] | None = None,
+    spec_file: str | None = None,
+    spec_only: bool = False,
+) -> str:
     """Review every uncommitted change (git diff HEAD), staged or not.
 
     Args:
         paths: Paths relative to the repository root. Narrows the review to those paths.
+        requirements: Optional inline list of requirements to verify code against.
+        spec_file: Optional path inside the workspace to a JSON Spec Pack or Markdown
+            requirements file.
+        spec_only: When true, run only requirement mismatch checks.
 
     Returns:
         A summary of the findings and the path to the full report.
     """
-    return _call(lambda: service().review_working_tree(paths))
+    return _call(
+        lambda: service().review_working_tree(
+            paths, requirements=requirements, spec_file=spec_file, spec_only=spec_only,
+        )
+    )
 
 
 @mcp.tool
@@ -161,6 +193,9 @@ def review_diff(
     to_ref: str = "HEAD",
     paths: list[str] | None = None,
     use_merge_base: bool = True,
+    requirements: list[dict[str, Any] | str] | None = None,
+    spec_file: str | None = None,
+    spec_only: bool = False,
 ) -> str:
     """Review the changes between two git refs. This is the merge-request review.
 
@@ -172,15 +207,34 @@ def review_diff(
             (merge-base) rather than from_ref itself. This keeps other people's
             commits out of the review when the branch is behind. Pass false to
             compare two specific commits exactly as given.
+        requirements: Optional inline list of requirements to verify code against.
+        spec_file: Optional path inside the workspace to a JSON Spec Pack or Markdown
+            requirements file.
+        spec_only: When true, run only requirement mismatch checks.
 
     Returns:
         A summary of the findings and the path to the full report.
     """
-    return _call(lambda: service().review_diff(from_ref, to_ref, paths, use_merge_base=use_merge_base))
+    return _call(
+        lambda: service().review_diff(
+            from_ref,
+            to_ref,
+            paths,
+            use_merge_base=use_merge_base,
+            requirements=requirements,
+            spec_file=spec_file,
+            spec_only=spec_only,
+        )
+    )
 
 
 @mcp.tool
-def review_file(path: str) -> str:
+def review_file(
+    path: str,
+    requirements: list[dict[str, Any] | str] | None = None,
+    spec_file: str | None = None,
+    spec_only: bool = False,
+) -> str:
     """Audit one whole file — existing code, not a diff.
 
     Without the "changed lines only" constraint this produces more false alarms than
@@ -189,15 +243,29 @@ def review_file(path: str) -> str:
 
     Args:
         path: Path relative to the repository root. Must be a C++, C#, or Python file.
+        requirements: Optional inline list of requirements to verify code against.
+        spec_file: Optional path inside the workspace to a JSON Spec Pack or Markdown
+            requirements file.
+        spec_only: When true, run only requirement mismatch checks.
 
     Returns:
         A summary of the findings and the path to the full report.
     """
-    return _call(lambda: service().review_file(path))
+    return _call(
+        lambda: service().review_file(
+            path, requirements=requirements, spec_file=spec_file, spec_only=spec_only,
+        )
+    )
 
 
 @mcp.tool
-def review_directory(path: str, recursive: bool = True) -> str:
+def review_directory(
+    path: str,
+    recursive: bool = True,
+    requirements: list[dict[str, Any] | str] | None = None,
+    spec_file: str | None = None,
+    spec_only: bool = False,
+) -> str:
     """Audit every supported source file under a directory.
 
     Expensive: each file costs several LLM calls. If the directory holds more files
@@ -207,11 +275,23 @@ def review_directory(path: str, recursive: bool = True) -> str:
     Args:
         path: Path relative to the repository root.
         recursive: Whether to descend into subdirectories. True by default.
+        requirements: Optional inline list of requirements to verify code against.
+        spec_file: Optional path inside the workspace to a JSON Spec Pack or Markdown
+            requirements file.
+        spec_only: When true, run only requirement mismatch checks.
 
     Returns:
         A summary of the findings and the path to the full report.
     """
-    return _call(lambda: service().review_directory(path, recursive))
+    return _call(
+        lambda: service().review_directory(
+            path,
+            recursive,
+            requirements=requirements,
+            spec_file=spec_file,
+            spec_only=spec_only,
+        )
+    )
 
 
 @mcp.tool

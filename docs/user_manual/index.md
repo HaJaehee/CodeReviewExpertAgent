@@ -10,6 +10,7 @@ Zed 에디터를 사용하신다면 [워크플로](workflow.md)가 주 사용 �
 |---|---|
 | [시작하기](getting-started.md) | 설치, 첫 실행, 리포트 읽는 법 |
 | [워크플로](workflow.md) | Zed에서 리뷰 호출하기, 지적 사항 대응 절차 |
+| [요구사항 대조 리뷰](spec-review.md) | 요구사항·설계서(Spec Pack)와 코드 불일치 검증, MADO 협업 |
 | [설정](configuration.md) | `crex.json`의 모든 설정 항목과 조정 기준 |
 | [리뷰 대상 제외](crexignore.md) | `.crexignore`로 파일 및 룰 제외하기 |
 | [정적분석 도구](analyzers.md) | `clang-tidy`·`cppcheck`·`ruff` 설치, 라이선스, 반입 절차 |

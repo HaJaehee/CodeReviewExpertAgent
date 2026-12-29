@@ -41,6 +41,7 @@ from .llm import LLMClient
 from .paths import filter_file_diffs, is_excluded, load_crexignore
 from .rules import DEFAULT_EXCLUDE, Taxonomy, load_taxonomy
 from .schema import DiffLine, FileDiff, Language, LineStatus, ReviewChunk, ReviewResult
+from .spec import SPEC_TOKEN_OVERHEAD, SpecPack
 
 log = logging.getLogger(__name__)
 
@@ -66,14 +67,21 @@ class Pipeline:
     # -- 진입점 -------------------------------------------------------------
 
     def run_diff(
-        self, diff_text: str, repo_root: Path, *, only_paths: list[str] | None = None
+        self,
+        diff_text: str,
+        repo_root: Path,
+        *,
+        only_paths: list[str] | None = None,
+        spec: SpecPack | None = None,
+        spec_only: bool = False,
     ) -> ReviewResult:
         """unified diff 를 리뷰한다. 주 사용 경로.
 
         `only_paths` 를 주면 그 파일·폴더의 변경만 본다. 큰 MR 에서 특정 모듈만
-        보고 싶을 때 쓴다.
+        보고 싶을 때 쓴다. `spec` 을 주면 요구사항 불일치 검증을 함께 수행한다.
         """
         result = ReviewResult()
+        extra_overhead = SPEC_TOKEN_OVERHEAD if spec else 0
 
         with self._timed(result, "chunk"):
             path_exclude, rule_exclude = self._get_effective_exclusions(repo_root)
@@ -82,17 +90,33 @@ class Pipeline:
                 before = len(file_diffs)
                 file_diffs = filter_file_diffs(file_diffs, only_paths)
                 log.info("경로 필터: 파일 %d개 → %d개", before, len(file_diffs))
-            chunks = self._chunk_diff(file_diffs, repo_root, result, path_exclude=path_exclude)
+            chunks = self._chunk_diff(
+                file_diffs,
+                repo_root,
+                result,
+                path_exclude=path_exclude,
+                extra_overhead=extra_overhead,
+            )
 
         return self._review(
             chunks, repo_root, result,
             require_changed_line=self.config.review.require_changed_line,
             exclude_rules=rule_exclude,
+            spec=spec,
+            spec_only=spec_only,
         )
 
-    def run_scan(self, paths: list[str], repo_root: Path) -> ReviewResult:
+    def run_scan(
+        self,
+        paths: list[str],
+        repo_root: Path,
+        *,
+        spec: SpecPack | None = None,
+        spec_only: bool = False,
+    ) -> ReviewResult:
         """전체 파일 감사. diff 없이 기존 코드를 통째로 본다."""
         result = ReviewResult()
+        extra_overhead = SPEC_TOKEN_OVERHEAD if spec else 0
 
         with self._timed(result, "chunk"):
             path_exclude, rule_exclude = self._get_effective_exclusions(repo_root)
@@ -111,7 +135,9 @@ class Pipeline:
                     file_symbols_by_path[path] = ts_analyzer.extract_file_symbols(
                         source.splitlines(), lang, path=path
                     )
-                chunks.extend(self._chunk_whole_file(path, source))
+                chunks.extend(
+                    self._chunk_whole_file(path, source, extra_overhead=extra_overhead)
+                )
             if len(chunks) > 1 or len(file_symbols_by_path) > 1:
                 attach_cross_chunk_context(chunks, file_symbols_by_path=file_symbols_by_path)
             if chunks:
@@ -127,6 +153,8 @@ class Pipeline:
             chunks, repo_root, result,
             require_changed_line=False,
             exclude_rules=rule_exclude,
+            spec=spec,
+            spec_only=spec_only,
         )
 
     # -- 단계 ---------------------------------------------------------------
@@ -139,6 +167,8 @@ class Pipeline:
         *,
         require_changed_line: bool,
         exclude_rules: list[str] | None = None,
+        spec: SpecPack | None = None,
+        spec_only: bool = False,
     ) -> ReviewResult:
         result.chunks_reviewed = len(chunks)
         if not chunks:
@@ -146,8 +176,14 @@ class Pipeline:
             return result
 
         log.info("청크 %d개 생성", len(chunks))
+        if spec:
+            log.info(
+                "요구사항 스펙 %d건 적용%s",
+                len(spec),
+                " (스펙 단독 모드)" if spec_only else "",
+            )
 
-        if self.config.grounding.enabled:
+        if self.config.grounding.enabled and not spec_only:
             with self._timed(result, "ground"):
                 gate = self._build_gate(repo_root)
                 paths = sorted({c.path for c in chunks})
@@ -164,6 +200,8 @@ class Pipeline:
                 max_workers=self.config.review.max_workers,
                 restrict_lines=require_changed_line,
                 exclude_rules=exclude_rules,
+                spec=spec,
+                spec_only=spec_only,
             )
             raw = checker.review(chunks)
             result.generation_errors = len(checker.errors)
@@ -184,6 +222,7 @@ class Pipeline:
                 require_changed_line=require_changed_line,
                 max_workers=self.config.review.max_workers,
                 exclude_rules=exclude_rules,
+                spec=spec,
             )
             kept, rejected = review_filter.filter(raw)
             result.verification_errors = len(review_filter.errors)
@@ -222,9 +261,12 @@ class Pipeline:
         result: ReviewResult,
         *,
         path_exclude: list[str] | None = None,
+        extra_overhead: int = 0,
     ) -> list[ReviewChunk]:
         # generator 의 max_input_tokens 기반으로 안전한 청크 라인 수를 계산하여 동기화
-        safe_lines = calculate_safe_max_lines(self.generator.config.max_input_tokens)
+        safe_lines = calculate_safe_max_lines(
+            self.generator.config.max_input_tokens, extra_overhead=extra_overhead
+        )
         effective_max_lines = min(self.config.chunking.absolute_max_lines, safe_lines)
         if effective_max_lines < self.config.chunking.absolute_max_lines:
             log.info(
@@ -275,7 +317,9 @@ class Pipeline:
             )
         return chunks
 
-    def _chunk_whole_file(self, path: str, source: str) -> list[ReviewChunk]:
+    def _chunk_whole_file(
+        self, path: str, source: str, *, extra_overhead: int = 0
+    ) -> list[ReviewChunk]:
         """전체 파일을 심볼 경계에 맞춰 창으로 자른다."""
         language = Language.from_path(path)
         if language is Language.OTHER:
@@ -285,7 +329,9 @@ class Pipeline:
         if not lines:
             return []
 
-        safe_lines = calculate_safe_max_lines(self.generator.config.max_input_tokens)
+        safe_lines = calculate_safe_max_lines(
+            self.generator.config.max_input_tokens, extra_overhead=extra_overhead
+        )
         window = min(self.config.chunking.absolute_max_lines, safe_lines)
         locator = SymbolLocator()
         treesitter_analyzer = TreeSitterAnalyzer()

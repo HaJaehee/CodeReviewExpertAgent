@@ -70,6 +70,8 @@ class Rule:
     counter: str = ""
     #: 제시된 스니펫만으로 판정 가능한가. false 면 소형 모델이 반드시 지어낸다.
     chunk_local: bool = True
+    #: 요구사항(Spec Pack)이 제공된 실행에서만 활성화할 룰인지 여부.
+    requires_spec: bool = False
 
     def applies_to(self, language: Language) -> bool:
         return self.language == "any" or self.language == language.value
@@ -193,9 +195,15 @@ class Taxonomy:
         dimensions: set[Dimension] | None = None,
         exclude_rules: list[str] | set[str] | None = None,
         path: str | None = None,
+        include_spec_rule: bool = False,
+        spec_only: bool = False,
     ) -> list[Rule]:
         """해당 언어에 적용할 룰을 우선순위 순으로 골라 상한까지만 돌려준다."""
         selected = [r for r in self.rules if r.applies_to(language)]
+        if spec_only:
+            selected = [r for r in selected if r.requires_spec]
+        elif not include_spec_rule:
+            selected = [r for r in selected if not r.requires_spec]
         if chunk_local_only:
             selected = [r for r in selected if r.chunk_local]
         if dimensions:
@@ -206,7 +214,10 @@ class Taxonomy:
                 if not is_rule_excluded(r.id, exclude_rules, path=path)
             ]
 
-        selected.sort(key=lambda r: (_SEVERITY_ORDER[r.severity], r.id))
+        # 스펙이 켜졌을 때는 requires_spec 룰이 15개 상한에 밀려 탈락하지 않도록 우선 배치한다.
+        selected.sort(
+            key=lambda r: (0 if r.requires_spec else 1, _SEVERITY_ORDER[r.severity], r.id)
+        )
         return selected[:max_rules]
 
     def by_id(self, rule_id: str) -> Rule | None:
@@ -256,6 +267,7 @@ def load_taxonomy(path: Path | str = DEFAULT_TAXONOMY) -> Taxonomy:
                 criteria=raw["criteria"],
                 counter=raw.get("counter", ""),
                 chunk_local=bool(raw.get("chunk_local", True)),
+                requires_spec=bool(raw.get("requires_spec", False)),
             )
         except (KeyError, ValueError) as exc:
             raise ValueError(f"{path} 의 {index + 1}번째 룰이 잘못되었습니다: {exc}") from exc

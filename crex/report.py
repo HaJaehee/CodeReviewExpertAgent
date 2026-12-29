@@ -38,6 +38,8 @@ _REJECT_LABEL = {
     "duplicate": "중복 지적",
     "filter_error": "검증 호출 실패",
     "rule_excluded": "룰 제외",
+    "invalid_spec_ref": "잘못된 요구사항 참조",
+    "spec_omission_only": "청크 내 단순 미포함",
 }
 
 
@@ -103,9 +105,10 @@ def _render_finding(finding: Finding) -> list[str]:
     if finding.end_line and finding.end_line != finding.line:
         location = f"`{finding.path}:{finding.line}-{finding.end_line}`"
 
+    rule_label = f"{finding.rule_id} [{finding.spec_id}]" if finding.spec_id else finding.rule_id
     lines = [
         "<details open>",
-        f"<summary><b>{location} — {finding.rule_id}</b></summary>",
+        f"<summary><b>{location} — {rule_label}</b></summary>",
         "",
         finding.message,
         "",
@@ -156,24 +159,25 @@ def to_sarif(result: ReviewResult, *, tool_name: str = "CREX", version: str = __
                 "id": finding.rule_id,
                 "properties": {"category": finding.dimension.value},
             }
-        sarif_results.append(
-            {
-                "ruleId": finding.rule_id,
-                "level": _SARIF_LEVEL[finding.severity],
-                "message": {"text": finding.message},
-                "locations": [
-                    {
-                        "physicalLocation": {
-                            "artifactLocation": {"uri": finding.path},
-                            "region": {
-                                "startLine": finding.line,
-                                "endLine": finding.end_line or finding.line,
-                            },
-                        }
+        entry = {
+            "ruleId": finding.rule_id,
+            "level": _SARIF_LEVEL[finding.severity],
+            "message": {"text": finding.message},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": finding.path},
+                        "region": {
+                            "startLine": finding.line,
+                            "endLine": finding.end_line or finding.line,
+                        },
                     }
-                ],
-            }
-        )
+                }
+            ],
+        }
+        if finding.spec_id:
+            entry["properties"] = {"specId": finding.spec_id}
+        sarif_results.append(entry)
 
     return {
         "version": "2.1.0",
@@ -224,12 +228,13 @@ def to_html(result: ReviewResult, *, title: str = "코드리뷰 결과") -> str:
             )
         msg_html = f'<div class="c-msg-text">{html.escape(f.message)}</div>{sugg_html}{comm_html}'
 
+        rule_text = f"{f.rule_id} [{f.spec_id}]" if f.spec_id else f.rule_id
         row_html = (
             f'<tr data-id="kept-{idx}" data-kept="true" data-kind="verdict">\n'
             f'  <td class="c-fold"><button class="btn-fold" type="button" title="접기/펼치기">접기</button></td>\n'
             f'  <td class="c-where">{html.escape(loc)}</td>\n'
             f'  <td><span class="sev" data-sev="{f.severity.value}">{_SEVERITY_LABEL.get(f.severity, f.severity.value)}</span></td>\n'
-            f'  <td class="c-rule">{html.escape(f.rule_id)}</td>\n'
+            f'  <td class="c-rule">{html.escape(rule_text)}</td>\n'
             f'  <td class="c-msg">{msg_html}</td>\n'
             f'  <td class="c-verdict"><span class="tag tag-yes">유지</span></td>\n'
             f'  <td class="c-reason">—</td>\n'
@@ -258,12 +263,13 @@ def to_html(result: ReviewResult, *, title: str = "코드리뷰 결과") -> str:
             )
         msg_html = f'<div class="c-msg-text">{html.escape(f.message)}</div>{sugg_html}{comm_html}'
 
+        rule_text = f"{f.rule_id} [{f.spec_id}]" if f.spec_id else f.rule_id
         row_html = (
             f'<tr data-id="rej-{idx}" data-kept="false" data-kind="verdict">\n'
             f'  <td class="c-fold"><button class="btn-fold" type="button" title="접기/펼치기">접기</button></td>\n'
             f'  <td class="c-where">{html.escape(loc)}</td>\n'
             f'  <td><span class="sev" data-sev="{f.severity.value}">{_SEVERITY_LABEL.get(f.severity, f.severity.value)}</span></td>\n'
-            f'  <td class="c-rule">{html.escape(f.rule_id)}</td>\n'
+            f'  <td class="c-rule">{html.escape(rule_text)}</td>\n'
             f'  <td class="c-msg">{msg_html}</td>\n'
             f'  <td class="c-verdict"><span class="tag tag-no">{html.escape(reason_label)}</span></td>\n'
             f'  <td class="c-reason">{html.escape(v.reason or "")}</td>\n'

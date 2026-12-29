@@ -28,6 +28,7 @@ MODULES = [
     "tests.test_compiledb",
     "tests.test_eval",
     "tests.test_proactive_review",
+    "tests.test_spec",
 ]
 
 

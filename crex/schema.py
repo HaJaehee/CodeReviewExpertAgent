@@ -259,6 +259,8 @@ class Finding:
     end_line: int | None = None
     #: 검증기가 남긴 적극적인 평가/코멘트 (선택).
     verifier_comment: str | None = None
+    #: 요구사항(Spec Pack) 불일치 지적일 때 참조한 요구사항 ID (선택).
+    spec_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.end_line is None:
@@ -280,6 +282,7 @@ class Finding:
             chunk_id=data.get("chunk_id"),
             end_line=data.get("end_line"),
             verifier_comment=data.get("verifier_comment"),
+            spec_id=data.get("spec_id"),
         )
 
 
@@ -300,6 +303,10 @@ class RejectReason(str, enum.Enum):
     FILTER_ERROR = "filter_error"
     #: 제외 규칙(exclude_rules 또는 .crexignore)에 지정된 룰.
     RULE_EXCLUDED = "rule_excluded"
+    #: 스펙 불일치 지적에 유효한 요구사항 ID 가 없거나 전달된 목록에 없음.
+    INVALID_SPEC_REF = "invalid_spec_ref"
+    #: 청크 내 단순 미포함(누락 추측)으로 검증기가 기각.
+    SPEC_OMISSION_ONLY = "spec_omission_only"
 
 
 @dataclass
