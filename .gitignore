@@ -47,3 +47,6 @@ Thumbs.db
 
 # 홍보영상 폰트. `node promo/fetch-fonts.js` 로 받는다.
 promo/assets/fonts/
+
+# 홍보영상 결과물. render.js 와 audio.py 가 만든다.
+promo/out/

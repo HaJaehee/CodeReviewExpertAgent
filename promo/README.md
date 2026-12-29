@@ -4,7 +4,7 @@
 
 ```bash
 node promo/fetch-fonts.js           # 폰트를 npm 에서 받는다 (한 번만, 인터넷 필요)
-node promo/render.js                # dist/crex-promo.mp4 (무음) + 큐시트 CSV
+node promo/render.js                # promo/out/crex-promo.mp4 (무음) + 큐시트 CSV
 node promo/render.js --stills 34,57 # 해당 시각의 정지 화면만
 ```
 
@@ -14,11 +14,11 @@ Playwright(Chromium)와 ffmpeg 가 필요하다. CREX 본체의 의존성이 아
 ## 소리
 
 ```bash
-python promo/audio.py               # dist/crex-promo-sound.mp4 + 음악·효과음 트랙
+python promo/audio.py               # promo/out/crex-promo-sound.mp4 + 음악·효과음 트랙
 ```
 
 배경음악과 효과음은 전부 `audio.py` 가 numpy 로 합성한다. 외부 음원이 없으므로 라이선스를 따질 것도 없다.
-시각은 `dist/crex-promo-cues.csv` 에서 읽는다. 장면 시각을 고쳤다면 `render.js` 로 영상을 다시 뽑고
+시각은 `promo/out/crex-promo-cues.csv` 에서 읽는다. 장면 시각을 고쳤다면 `render.js` 로 영상을 다시 뽑고
 이 명령을 돌리면 소리도 따라간다. 소리를 정하지 않은 큐가 있으면 멈춘다.
 
 - **120BPM, A 단조.** 장면 길이가 모두 2초의 배수라 컷이 마디에 맞는다
@@ -28,9 +28,9 @@ python promo/audio.py               # dist/crex-promo-sound.mp4 + 음악·효과
 음악만 바꾸려면 `crex-promo-sfx.wav` 를 남기고 `crex-promo-music.wav` 자리에 새 곡을 얹는다.
 
 ```bash
-ffmpeg -i dist/crex-promo.mp4 -i 새곡.wav -i dist/crex-promo-sfx.wav \
+ffmpeg -i promo/out/crex-promo.mp4 -i 새곡.wav -i promo/out/crex-promo-sfx.wav \
   -filter_complex "[1][2]amix=inputs=2:normalize=0,alimiter=limit=0.8:level=0[a]" \
-  -map 0:v -map "[a]" -c:v copy -c:a aac -b:a 256k -t 92 dist/crex-promo-custom.mp4
+  -map 0:v -map "[a]" -c:v copy -c:a aac -b:a 256k -t 92 promo/out/crex-promo-custom.mp4
 ```
 
 ## 화면에 나오는 것 가운데 진짜와 예시

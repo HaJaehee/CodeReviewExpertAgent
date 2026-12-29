@@ -1,8 +1,8 @@
 """홍보영상의 배경음악과 효과음을 합성해 영상에 얹는다. 외부 음원을 쓰지 않는다.
 
-    python promo/audio.py            # dist/crex-promo-sound.mp4 + 음악·효과음 트랙 wav
+    python promo/audio.py            # promo/out/crex-promo-sound.mp4 + 음악·효과음 트랙 wav
 
-시각은 전부 dist/crex-promo-cues.csv 에서 읽는다. 장면을 고치면 render.js 가 큐시트를
+시각은 전부 promo/out/crex-promo-cues.csv 에서 읽는다. 장면을 고치면 render.js 가 큐시트를
 다시 만들고 소리도 따라간다. 소리를 정하지 않은 큐가 있으면 조용히 넘기지 않고 멈춘다.
 필요한 것은 numpy 와 ffmpeg 뿐이다.
 """
@@ -19,7 +19,7 @@ import numpy as np
 
 SR = 48000
 BEAT = 0.5  # 120BPM
-DIST = Path(__file__).resolve().parent.parent / "dist"
+OUT = Path(__file__).resolve().parent / "out"
 rng = np.random.default_rng(142)
 hz = lambda m: 440.0 * 2 ** ((m - 69) / 12)
 T = lambda d: np.arange(int(d * SR)) / SR
@@ -500,7 +500,7 @@ def limit(x, ceil):
 
 
 def main():
-    rows = list(csv.DictReader((DIST / "crex-promo-cues.csv").open(encoding="utf-8-sig")))
+    rows = list(csv.DictReader((OUT / "crex-promo-cues.csv").open(encoding="utf-8-sig")))
     ev = [dict(t=float(r["시각(초)"]), scene=r["장면"], kind=r["종류"], what=r["내용"]) for r in rows]
     sc = [e for e in ev if e["kind"] == "장면"]
     cues = [e for e in ev if e["kind"] != "장면"]
@@ -515,7 +515,7 @@ def main():
     fade = np.interp(np.arange(n) / SR, [0, .05, dur - .8, dur - .02], [0, 1, 1, 0])[:, None]
     music, sfx = music * fade, sfx * fade
     # 온라인 영상의 통상 기준: -14 LUFS, 트루피크 -1dB 아래
-    tmp = DIST / "_mix.wav"
+    tmp = OUT / "_mix.wav"
     g = .5
     for _ in range(4):
         save(tmp, limit((music + sfx) * g, 10 ** (-2.6 / 20)))
@@ -524,10 +524,10 @@ def main():
             break
         g *= 10 ** ((-14 - i) / 20)
     print(f"음량 {i:.1f} LUFS, 트루피크 {tp:.1f} dBTP")
-    save(DIST / "crex-promo-music.wav", music * g * .7)
-    save(DIST / "crex-promo-sfx.wav", sfx * g * .7)
-    out = DIST / "crex-promo-sound.mp4"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(DIST / "crex-promo.mp4"), "-i", str(tmp), "-map", "0:v", "-map", "1:a",
+    save(OUT / "crex-promo-music.wav", music * g * .7)
+    save(OUT / "crex-promo-sfx.wav", sfx * g * .7)
+    out = OUT / "crex-promo-sound.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(OUT / "crex-promo.mp4"), "-i", str(tmp), "-map", "0:v", "-map", "1:a",
                     "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", str(out)], check=True)
     i, tp = loudness(out)
     print(f"영상에 넣은 뒤 {i:.1f} LUFS, 트루피크 {tp:.1f} dBTP")

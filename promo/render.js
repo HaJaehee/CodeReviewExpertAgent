@@ -1,11 +1,11 @@
 // 타임라인을 프레임으로 뽑아 mp4 로 묶는다.
-//   node promo/render.js                       → dist/crex-promo.mp4 (1080p60, 무음)
+//   node promo/render.js                       → promo/out/crex-promo.mp4 (1080p60, 무음)
 //   node promo/render.js --stills 1.2,7,30.5   → 해당 시각의 정지 화면만
 //   node promo/render.js --cues                → 큐시트 CSV 만
 const {chromium}=require('playwright');const {spawn,execFileSync}=require('child_process');
 const http=require('http'),fs=require('fs'),path=require('path'),os=require('os');
 const arg=(k,d)=>{const i=process.argv.indexOf('--'+k);return i<0?d:process.argv[i+1]};
-const FPS=+arg('fps',60),JOBS=+arg('jobs',os.cpus().length),ROOT=__dirname,OUT=path.resolve(arg('out',path.join(ROOT,'..','dist','crex-promo.mp4')));
+const FPS=+arg('fps',60),JOBS=+arg('jobs',os.cpus().length),ROOT=__dirname,OUT=path.resolve(arg('out',path.join(ROOT,'out','crex-promo.mp4')));
 const MIME={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
 const srv=http.createServer((q,s)=>{const f=path.join(ROOT,path.normalize(decodeURIComponent(q.url.split('?')[0])));fs.readFile(f,(e,b)=>{s.writeHead(e?404:200,{'Content-Type':MIME[path.extname(f)]||'application/octet-stream'});s.end(e?'':b)})});
 (async()=>{
